@@ -41,6 +41,7 @@ import type { Database } from "bun:sqlite";
 import * as mux from "./mux";
 import { onServerSettingChange, serverSettings } from "./server-settings-instance";
 import { isInsideWorkspace, unsharedAgentStatePaths } from "./workspace-cleanup";
+import { checkRepoAccess, readSetupFailure, setupStep } from "./workspace-setup";
 import { sessionActivity, type SessionActivity } from "./session-activity";
 import { acpCommand, defaultAcpResolveDeps } from "./acp/agents";
 import { acpHolderCommand, buildAcpLaunch } from "./acp/launch";
@@ -852,9 +853,9 @@ export function screenlessLaunchAction(
 }
 
 /** Preserve a failed pre-ready launch so the operator can inspect and clean it up. */
-export function failScreenlessCodexLaunch(database: Database, row: LaunchRow): LaunchRow | null {
+export function failScreenlessCodexLaunch(database: Database, row: LaunchRow, setupFailure: string | null = null): LaunchRow | null {
   if (rowProvider(row.provider) !== "codex" || canArchiveManagedLaunch("codex", row.phase)) return null;
-  const error = row.error_message || CODEX_EARLY_EXIT_ERROR;
+  const error = row.error_message || (setupFailure ? `Workspace setup failed: ${setupFailure}` : CODEX_EARLY_EXIT_ERROR);
   const changed = database.query(
     "UPDATE launches SET phase = 'failed', error_message = ? WHERE screen = ? AND provider = 'codex' AND launch_id IS ?",
   ).run(error, row.screen, row.launch_id);
@@ -863,8 +864,11 @@ export function failScreenlessCodexLaunch(database: Database, row: LaunchRow): L
     : null;
 }
 
-/** Why a session left: the user ended it, or its screen was found gone. */
-export type ArchiveEndReason = "ended" | "vanished";
+/**
+ * Why a session left: the user ended it, its screen was found gone, or its workspace setup
+ * failed before the agent started (never resumed at boot: there is no conversation).
+ */
+export type ArchiveEndReason = "ended" | "vanished" | "setup_failed";
 
 /** Move a launch row into the archive. Safe to race — whoever deletes the row archives it. */
 export function archiveManagedLaunch(
@@ -873,6 +877,7 @@ export function archiveManagedLaunch(
   endedAt: number,
   claudeUrl?: string | null,
   endReason: ArchiveEndReason = "vanished",
+  endDetail: string | null = null,
 ): boolean {
   const archive = database.transaction(() => {
     const codexState = rowProvider(row.provider) === "codex" && row.launch_id
@@ -882,7 +887,7 @@ export function archiveManagedLaunch(
     const mode = (database.query("SELECT mode FROM launches WHERE screen = ?").get(row.screen) as { mode: string } | null)?.mode === "acp" ? "acp" : "terminal";
     const gone = database.query("DELETE FROM launches WHERE screen = ?").run(row.screen);
     if (gone.changes === 0) return false; // someone else already archived it
-    database.query("INSERT INTO archive (name, project_path, claude_url, resume_id, model, started_at, ended_at, remote_control, provider, end_reason, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    database.query("INSERT INTO archive (name, project_path, claude_url, resume_id, model, started_at, ended_at, remote_control, provider, end_reason, mode, end_detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(
         row.name,
         row.project_path,
@@ -895,14 +900,25 @@ export function archiveManagedLaunch(
         rowProvider(row.provider),
         endReason,
         mode,
+        endDetail,
       );
     return true;
   });
   return archive();
 }
 
-function archiveRow(row: LaunchRow, endReason: ArchiveEndReason, claudeUrl?: string | null): void {
-  archiveManagedLaunch(db, row, Date.now(), claudeUrl, endReason);
+function archiveRow(row: LaunchRow, endReason: ArchiveEndReason, claudeUrl?: string | null, endDetail: string | null = null): void {
+  archiveManagedLaunch(db, row, Date.now(), claudeUrl, endReason, endDetail);
+}
+
+/** A fresh workspace's setup log sits beside it: ~/workspaces/<name>.setup.log. */
+function setupLogPath(workspace: string): string {
+  return workspace + ".setup.log";
+}
+
+/** Why this launch's workspace setup failed, when it did; null otherwise or for a non-workspace launch. */
+function launchSetupFailure(row: Pick<LaunchRow, "project_path" | "created_at">): string | null {
+  return isWorkspacePath(row.project_path) ? readSetupFailure(setupLogPath(row.project_path), row.created_at) : null;
 }
 
 export interface Activity { active: boolean; busy: boolean; waiting: boolean; asking: boolean; telemetryUnknown: boolean }
@@ -1314,7 +1330,7 @@ export async function listSessions(): Promise<SessionInfo[]> {
     const action = screenlessLaunchAction(rowProvider(row.provider), row.phase, Date.now() - row.created_at);
     if (action === "wait") continue;
     if (action === "fail") {
-      const failed = failScreenlessCodexLaunch(db, row);
+      const failed = failScreenlessCodexLaunch(db, row, launchSetupFailure(row));
       if (!failed) continue;
       const state = failed.launch_id
         ? db.query("SELECT session_id, model FROM codex_launch_state WHERE launch_id = ?").get(failed.launch_id) as
@@ -1350,7 +1366,9 @@ export async function listSessions(): Promise<SessionInfo[]> {
       });
       continue;
     }
-    archiveRow(row, "vanished");
+    const setupFailure = launchSetupFailure(row);
+    if (setupFailure) archiveRow(row, "setup_failed", undefined, setupFailure);
+    else archiveRow(row, "vanished");
   }
 
   const livePids = new Set(sessions.map((s) => s.pid).filter(Boolean));
@@ -1461,7 +1479,10 @@ function localBaseFor(url: string, requested: string | null): { path: string; br
   return null;
 }
 
-export async function launchWorkspaceSession(name: string, repoInput: string, remoteControl = true, provider: SessionProvider = DEFAULT_SESSION_PROVIDER): Promise<{ ok: true } | { ok: false; error: string }> {
+/** A launch refused because the repository cannot be read with the app's own credentials. */
+export const REPO_UNREADABLE = "repo_unreadable";
+
+export async function launchWorkspaceSession(name: string, repoInput: string, remoteControl = true, provider: SessionProvider = DEFAULT_SESSION_PROVIDER): Promise<{ ok: true } | { ok: false; error: string; code?: typeof REPO_UNREADABLE }> {
   if (!NAME_RE.test(name)) {
     return { ok: false, error: "Name must be 1-31 chars: letters, numbers, dashes." };
   }
@@ -1486,6 +1507,12 @@ export async function launchWorkspaceSession(name: string, repoInput: string, re
   if (!isWorkspacePath(ws)) return { ok: false, error: "Bad workspace path." };
 
   const base = localBaseFor(repo.url, repo.branch);
+  // Fail fast: a clone the app's GitHub access cannot read would end the session in seconds,
+  // with the reason only in the setup log. A local base copies a checkout that exists already.
+  if (!base) {
+    const unreadable = await checkRepoAccess(repo.slug, repo.url);
+    if (unreadable) return { ok: false, error: unreadable, code: REPO_UNREADABLE };
+  }
   const prep = base
     ? `rsync -a --delete --exclude=/.git/worktrees ${shellQuote(base.path + "/")} ${shellQuote(ws + "/")} && cd ${shellQuote(ws)} && rm -rf .git/worktrees && ` +
       `git fetch origin ${shellQuote(base.branch)} && git checkout -f -B ${shellQuote(base.branch)} 'origin/${base.branch}' && git reset --hard 'origin/${base.branch}'`
@@ -1493,7 +1520,7 @@ export async function launchWorkspaceSession(name: string, repoInput: string, re
       (repo.branch ? "" : ` && { git checkout -f -B dev origin/dev 2>/dev/null || true ; }`);
 
   if (provider !== "claude") {
-    const setupPrefix = `mkdir -p ${shellQuote(WORKSPACES_DIR)} && { ${prep} ; } > ${shellQuote(join(WORKSPACES_DIR, name.toLowerCase() + ".setup.log"))} 2>&1 && `;
+    const setupPrefix = `${setupStep(WORKSPACES_DIR, prep, setupLogPath(ws))} && `;
     if (provider === "codex") return startManagedCodex({ screen: screenName, name, projectPath: ws, setupPrefix });
     if (provider === "command-code") return startManagedCommandCode({ screen: screenName, name, projectPath: ws, setupPrefix });
     return startManagedCommand({ screen: screenName, name, projectPath: ws, provider, setupPrefix });
@@ -1505,7 +1532,7 @@ export async function launchWorkspaceSession(name: string, repoInput: string, re
     screen: screenName, name, projectPath: ws, provider: "claude", remoteControl: remoteControl ? 1 : 0,
     // Read the permission mode once, so a change mid-launch cannot mix two modes.
     command: (mcp, unrestricted = serverSettings.unrestricted()) =>
-    `mkdir -p ${shellQuote(WORKSPACES_DIR)} && { ${prep}${unrestricted || serverSettings.trustWorkspaces() ? ` && ${shellQuote(process.execPath)} ${shellQuote(trustScript)} ${shellQuote(ws)}` : ""} ; } > ${shellQuote(join(WORKSPACES_DIR, name.toLowerCase() + ".setup.log"))} 2>&1 && ` +
+    `${setupStep(WORKSPACES_DIR, `${prep}${unrestricted || serverSettings.trustWorkspaces() ? ` && ${shellQuote(process.execPath)} ${shellQuote(trustScript)} ${shellQuote(ws)}` : ""}`, setupLogPath(ws))} && ` +
     `exec ${shellQuote(claudeBin)} ${mcp.map(shellQuote).join(" ")} ${remoteControl ? `--remote-control '${name}' ` : ""}${claudePermissionArgs(unrestricted)}`,
   });
 }
@@ -1749,14 +1776,21 @@ export async function prepareSynced(rawName: string, repoInput: string, branchIn
   if (availG < 5) return { ok: false, error: `Only ${availG}G disk left — clean up workspaces first.` };
 
   const base = localBaseFor(repo.url, branch);
+  if (!base) {
+    const unreadable = await checkRepoAccess(repo.slug, repo.url);
+    if (unreadable) return { ok: false, error: unreadable };
+  }
   const b = base?.branch ?? branch;
   const prep = base
     ? `rsync -a --delete --exclude=/.git/worktrees ${shellQuote(base.path + "/")} ${shellQuote(ws + "/")} && cd ${shellQuote(ws)} && rm -rf .git/worktrees && ` +
       (b ? `{ git fetch origin ${shellQuote(b)} && git checkout -f -B ${shellQuote(b)} 'origin/${b}' && git reset --hard 'origin/${b}' || echo 'branch not on origin yet; overlay will set state'; }` : "true")
     : `rm -rf ${shellQuote(ws)} && git clone ${branch ? `-b ${shellQuote(branch)} ` : ""}${shellQuote(repo.url)} ${shellQuote(ws)}`;
-  const inner = `mkdir -p ${shellQuote(WORKSPACES_DIR)} && { ${prep} ; } > ${shellQuote(join(WORKSPACES_DIR, name.toLowerCase() + ".setup.log"))} 2>&1`;
-  const { code, err } = await run(["bash", "-lc", inner]);
-  if (code !== 0) return { ok: false, error: err || `prepare failed — see ${name.toLowerCase()}.setup.log` };
+  const startedAt = Date.now();
+  const { code, err } = await run(["bash", "-lc", setupStep(WORKSPACES_DIR, prep, setupLogPath(ws))]);
+  if (code !== 0) {
+    const reason = readSetupFailure(setupLogPath(ws), startedAt);
+    return { ok: false, error: reason ? `Workspace setup failed: ${reason}` : err || `prepare failed — see ${name.toLowerCase()}.setup.log` };
+  }
   return { ok: true, workspacePath: ws };
 }
 
@@ -2097,12 +2131,35 @@ export interface ArchivedInfo {
   workspacePresent: boolean; // its folder still exists on disk
   canResume: boolean;        // its folder still exists, so the conversation can be reopened
   mode: LaunchMode;
+  /** The live session's id it had, "m:cs-name". */
+  sessionId?: string;
+  /** Why it ended before its agent started (the setup log's last lines, redacted), else null. */
+  endDetail?: string | null;
+}
+
+/** What is known about a session that is no longer live: its archive row, and why it ended. */
+export interface SessionEndInfo { archiveId: number | null; canResume: boolean; endReason: string | null }
+
+/**
+ * For a session id that is not live: why it ended and whether it can be resumed. A launch
+ * whose screen is gone but not archived yet (the first seconds) is read from its setup log.
+ */
+export function sessionEndInfo(id: string): SessionEndInfo | null {
+  if (!id.startsWith("m:")) return null;
+  const screen = id.slice(2);
+  const pending = db.query(`SELECT ${launchColumns} FROM launches WHERE screen = ?`).get(screen) as LaunchRow | null;
+  if (pending) {
+    const reason = launchSetupFailure(pending);
+    return reason ? { archiveId: null, canResume: false, endReason: reason } : null;
+  }
+  const entry = listArchive().find((a) => a.sessionId === id);
+  return entry ? { archiveId: entry.id, canResume: entry.canResume, endReason: entry.endDetail ?? null } : null;
 }
 
 export function listArchive(): ArchivedInfo[] {
   const rows = db.query(
-    "SELECT id, name, project_path, claude_url, resume_id, model, started_at, ended_at, remote_control, provider, mode FROM archive ORDER BY ended_at DESC LIMIT 200",
-  ).all() as Array<{ id: number; name: string; project_path: string | null; claude_url: string | null; resume_id: string | null; model: string | null; started_at: number | null; ended_at: number; remote_control: number; provider: SessionProvider; mode: string }>;
+    "SELECT id, name, project_path, claude_url, resume_id, model, started_at, ended_at, remote_control, provider, mode, end_reason, end_detail FROM archive ORDER BY ended_at DESC LIMIT 200",
+  ).all() as Array<{ id: number; name: string; project_path: string | null; claude_url: string | null; resume_id: string | null; model: string | null; started_at: number | null; ended_at: number; remote_control: number; provider: SessionProvider; mode: string; end_reason: string | null; end_detail: string | null }>;
   return rows.map((r) => ({
     id: r.id,
     provider: rowProvider(r.provider),
@@ -2116,10 +2173,13 @@ export function listArchive(): ArchivedInfo[] {
     startedAt: r.started_at,
     endedAt: r.ended_at,
     workspacePresent: isWorkspacePath(r.project_path) && existsSync(r.project_path!),
-    canResume: r.mode === "acp"
+    // A setup that failed left no conversation to reopen.
+    canResume: r.end_reason === "setup_failed" ? false : r.mode === "acp"
       ? FULL_NAME_RE.test(r.name) && !!r.project_path && existsSync(r.project_path)
       : archiveCanResume(rowProvider(r.provider), r.project_path, r.name, r.resume_id),
     mode: r.mode === "acp" ? "acp" : "terminal",
+    sessionId: `m:${SCREEN_PREFIX}${r.name.toLowerCase()}`,
+    endDetail: r.end_detail,
   }));
 }
 
@@ -2140,9 +2200,12 @@ function archiveCanResume(provider: SessionProvider, projectPath: string | null,
  * must still exist. Moves the row back out of the archive.
  */
 export async function resumeArchived(id: number, expectedProvider: SessionProvider = DEFAULT_SESSION_PROVIDER): Promise<{ ok: true } | { ok: false; error: string }> {
-  const row = db.query("SELECT name, project_path, claude_url, resume_id, remote_control, provider, mode FROM archive WHERE id = ?").get(id) as
-    { name: string; project_path: string | null; claude_url: string | null; resume_id: string | null; remote_control: number; provider: SessionProvider; mode: string } | null;
+  const row = db.query("SELECT name, project_path, claude_url, resume_id, remote_control, provider, mode, end_reason, end_detail FROM archive WHERE id = ?").get(id) as
+    { name: string; project_path: string | null; claude_url: string | null; resume_id: string | null; remote_control: number; provider: SessionProvider; mode: string; end_reason: string | null; end_detail: string | null } | null;
   if (!row) return { ok: false, error: "That session is no longer in history." };
+  if (row.end_reason === "setup_failed") {
+    return { ok: false, error: `That session ended while its workspace was set up, before its agent started, so there is nothing to resume${row.end_detail ? ` (${row.end_detail.split("\n").pop()})` : ""}. Fix the cause and start a new session.` };
+  }
   const provider = rowProvider(row.provider);
   if (provider !== expectedProvider) return { ok: false, error: `That archive belongs to ${providerDisplayName(provider)}.` };
   if (row.mode === "acp") {

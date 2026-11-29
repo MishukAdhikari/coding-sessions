@@ -27,6 +27,18 @@ release also lists how it was validated.
 - The app uses a connector changed by another process (such as the command above) on its next
   request. Before, a connection it had cached for the old token or URL kept refusing calls with
   "This connector changed; the request was not sent" until the service restarted.
+- A repo launch the app's GitHub access cannot read is refused up front with a clear message
+  ("Can't read owner/repo with this server's GitHub access: the repository is private or not
+  included in the app's GitHub access…") and the fix, in the browser's Start a session and in
+  the MCP `launch_session` (error code `not_found`, with a `next` hint), instead of a session
+  that ends a few seconds later with no reason. `cs sync` and `add_project` clones get the same
+  check.
+- A session that ends while its workspace is set up, before its agent starts, now says why.
+  The last lines of its setup log (credentials redacted) are kept with the ended session and
+  shown as `end_reason` in `list_sessions`, `read_session` and `wait_for_session`, and on its
+  card in the browser. Such a session is never offered for resume (`can_resume: false`, and
+  `next` suggests launching again once the cause is fixed), and it is not resumed after a
+  reboot. A prompt queued for it is dropped, never typed.
 - GitHub access no longer says only "signed in" for a token that cannot read the
   repositories this server uses. After a token is saved, the app checks the default
   repository (`CS_DEFAULT_REPO`) and each owner in `CS_GITHUB_OWNERS`. If one is out of
