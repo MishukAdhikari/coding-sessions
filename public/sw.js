@@ -1,5 +1,5 @@
 /* Coding Sessions — service worker: network-first app shell, offline fallback */
-const CACHE = "xs-v98";
+const CACHE = "xs-v99";
 const ASSETS = [
   "/",
   "/app.css",

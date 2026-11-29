@@ -7,6 +7,8 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-11-29
+
 ### Added
 - Remote MCP connectors from the command line, without a browser:
   `sudo coding-sessions connector provision --name NAME --url URL --token-stdin` adds a
