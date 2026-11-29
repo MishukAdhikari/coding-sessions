@@ -32,6 +32,10 @@ export function readConfig(env: Environment) {
   if (repository && !/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("CS_DEFAULT_REPO must be owner/repository.");
   const repoOwners = (readCsSetting(env, "CS_GITHUB_OWNERS") ?? "").split(",").map(value => value.trim()).filter(Boolean);
   if (repoOwners.some(owner => !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(owner))) throw new Error("CS_GITHUB_OWNERS must contain comma-separated GitHub owners.");
+  // On by default: once the token can read CS_DEFAULT_REPO, clone it as a project in the background.
+  const prepareSwitch = readCsSetting(env, "CS_PREPARE_DEFAULT_REPO");
+  if (prepareSwitch !== undefined && !["", "0", "1"].includes(prepareSwitch.trim())) throw new Error("CS_PREPARE_DEFAULT_REPO must be 1 or 0.");
+  const prepareDefaultRepo = prepareSwitch?.trim() !== "0";
   // Optional loopback-only listener for the last-activity signal (server/activity-signal.ts).
   const activityValue = readCsSetting(env, "CS_ACTIVITY_PORT");
   const activityPort = activityValue ? Number(activityValue) : null;
@@ -51,7 +55,7 @@ export function readConfig(env: Environment) {
     throw new Error("The control socket path is too long (it must be under 100 bytes): set CS_SOCKET_PATH to a shorter path.");
   }
   return { port, listenHost, activityPort, resumeAfterBoot, socketPath, origin: origin.origin, rpId, cookieSecure, dataDir: resolve(dataDir),
-    unrestrictedAgents: permissions === "unrestricted", repository, repoOwners, trustProxy: readCsSetting(env, "CS_TRUST_PROXY") === "1",
+    unrestrictedAgents: permissions === "unrestricted", repository, repoOwners, prepareDefaultRepo, trustProxy: readCsSetting(env, "CS_TRUST_PROXY") === "1",
     trustedProxies: parseTrustedProxies(readCsSetting(env, "CS_TRUSTED_PROXIES")) };
 }
 

@@ -16,11 +16,26 @@ release also lists how it was validated.
   `check_error`. `connector remove` and `connector list` (never showing a token) go with it, and
   `--json` gives one object for scripts. The token is read from standard input only. See
   [docs/connectors.md](docs/connectors.md#adding-a-connector-from-the-command-line).
+- The default repository is ready before the first session. Once the GitHub token can read
+  `CS_DEFAULT_REPO` (right after it is saved, or at startup when access already works), the
+  app clones it into `~/workspaces` in the background and registers it as a project, once.
+  Repository launches of it then copy that clone instead of cloning again. A failure is
+  logged and listed in `server_status` with the `add_project` call to retry.
+  `CS_PREPARE_DEFAULT_REPO=0` turns it off.
 
 ### Fixed
 - The app uses a connector changed by another process (such as the command above) on its next
   request. Before, a connection it had cached for the old token or URL kept refusing calls with
   "This connector changed; the request was not sent" until the service restarted.
+- GitHub access no longer says only "signed in" for a token that cannot read the
+  repositories this server uses. After a token is saved, the app checks the default
+  repository (`CS_DEFAULT_REPO`) and each owner in `CS_GITHUB_OWNERS`. If one is out of
+  reach, the token is still saved and the sheet warns which repository or owner, what
+  GitHub answered (404, or 403 for SAML single sign-on), the likely causes (a fine-grained
+  token for another resource owner or without that repository, an organization's pending
+  approval, single sign-on, no `repo` scope) and what to do. Settings, the first-run setup
+  step and `server_status` (`human: true`) show the same. Nothing is checked when neither
+  is configured, and the token never appears in any of it.
 
 ## [0.26.0] - 2026-11-29
 

@@ -19,12 +19,13 @@ export function isPlausibleGithubToken(token: string): boolean {
 }
 
 function ghBinary(): string | null {
-  const bin = Bun.which("gh")
+  const bin = Bun.which("gh", { PATH: process.env.PATH ?? "" })
     ?? [join(homedir(), ".local", "bin", "gh"), "/usr/bin/gh", "/usr/local/bin/gh"].find(existsSync);
   return bin && existsSync(bin) ? bin : null;
 }
 
-async function runGh(args: string[], stdin?: string): Promise<{ code: number; text: string }> {
+/** Run gh as the service user with the stored login. A timeout kills it and answers code 124. */
+export async function runGh(args: string[], stdin?: string, timeoutMs?: number): Promise<{ code: number; text: string }> {
   const bin = ghBinary();
   if (!bin) return { code: 127, text: "gh not installed" };
   const p = Bun.spawn([bin, ...args], {
@@ -35,8 +36,15 @@ async function runGh(args: string[], stdin?: string): Promise<{ code: number; te
     // the freshly stored login inside gh — keep these out of every gh call.
     env: childEnvironment({ GH_TOKEN: "", GITHUB_TOKEN: "" }),
   });
-  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-  return { code: await p.exited, text: (out + "\n" + err).trim() };
+  const done = Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
+    .then(([out, err, code]) => ({ code, text: (out + "\n" + err).trim() }));
+  if (!timeoutMs) return done;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Answer at the deadline even if a child of gh still holds its pipes open.
+  const timeout = new Promise<{ code: number; text: string }>((resolve) => {
+    timer = setTimeout(() => { p.kill(); resolve({ code: 124, text: "timed out" }); }, timeoutMs);
+  });
+  try { return await Promise.race([done, timeout]); } finally { clearTimeout(timer); }
 }
 
 export interface GithubAuthStatus {

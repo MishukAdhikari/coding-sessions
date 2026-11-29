@@ -67,6 +67,7 @@ Set these under `environment:` in `docker-compose.yml`:
 | `ORIGIN` | from `CS_HOSTNAME` | The `https://` address people open. Required. |
 | `CS_AGENT_PERMISSIONS` | `standard` | `unrestricted` lets agents skip permission prompts. |
 | `CS_DEFAULT_REPO` | — | `owner/repo` preselected when starting a session. |
+| `CS_PREPARE_DEFAULT_REPO` | `1` | Once the GitHub token can read `CS_DEFAULT_REPO`, clone it as a project in the background. `0` turns it off. |
 | `CS_TRUSTED_PROXIES` | `172.31.250.0/24` | Proxies allowed to report the visitor's IP. Matches the compose network. |
 | `CS_LISTEN_HOST` | `0.0.0.0` | Address inside the container; keep it. |
 

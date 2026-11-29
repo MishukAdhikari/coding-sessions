@@ -2340,13 +2340,22 @@
       else if (s.authenticated) el.textContent = `Connected as ${s.account ?? "unknown account"}.`;
       else el.textContent = "Not connected. Paste a token below.";
       $("btn-github-logout").hidden = !s.authenticated;
+      showGithubAccessWarning(s.authenticated ? s.access_warning : null);
     } catch (e) { el.textContent = e.message; }
+  }
+
+  /** The token is saved, but it cannot read the default repository or an owner: say which and why. */
+  function showGithubAccessWarning(text) {
+    const el = $("github-access-warning");
+    el.textContent = text || "";
+    el.hidden = !text;
   }
 
   $("btn-github-auth").addEventListener("click", () => {
     $("input-github-token").value = "";
     $("github-status").textContent = "Checking…";
     $("btn-github-logout").hidden = true;
+    showGithubAccessWarning(null);
     loadGithubStatus();
     openSheet("sheet-github");
   });
@@ -2359,6 +2368,13 @@
     try {
       const r = await api("/api/github-auth/token", { method: "POST", body: JSON.stringify({ token }) });
       $("input-github-token").value = "";
+      if (r.access_warning) {
+        // Saved, but some configured repositories are out of reach: keep the sheet open on the warning.
+        showToast(r.account ? `GitHub connected as ${r.account}, with a warning` : "GitHub token saved, with a warning");
+        loadGithubStatus();
+        showGithubAccessWarning(r.access_warning);
+        return;
+      }
       showToast(r.account ? `GitHub connected as ${r.account}` : "GitHub token saved");
       if (onboarding?.isActive()) { closeSheet(); return; } // back to the setup steps
       loadGithubStatus();

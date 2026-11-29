@@ -125,6 +125,37 @@ test("server_status lists what is missing with the next call, separating human-o
   expect(JSON.stringify(s)).not.toMatch(/https?:\/\//);
 });
 
+test("server_status names an unreadable repository for the human and a failed default project for the agent", async () => {
+  const token = "github_pat_" + "Q".repeat(60);
+  const base = setupDeps().setup;
+  const { setup } = setupDeps({
+    snapshot: async () => ({
+      ...(await base.snapshot()),
+      github: {
+        problems: [{ kind: "repo", target: "example-org/app", reason: "blocked by the organization's SAML single sign-on (GitHub answered 403)" }],
+        warning: "GitHub accepted the token, but it cannot read example-org/app.",
+        default_repo_project: { state: "failed", repo: "owner/repo", error: "clone failed", retry: 'add_project {repo: "owner/repo", name: "repo"}' },
+      },
+    }),
+  });
+  const s = (await call(deps(setup), "server_status")).structuredContent;
+  const access = s.missing.find((m: any) => m.item === "GitHub access to example-org/app");
+  expect(access).toMatchObject({ human: true });
+  expect(access.why).toContain("SAML single sign-on");
+  expect(access.next).toContain("pastes it again");
+  expect(s.missing.find((m: any) => m.item === "project for owner/repo")).toMatchObject({ next: 'add_project {repo: "owner/repo", name: "repo"}' });
+  expect(s.missing.find((m: any) => m.item === "project for owner/repo").human).toBeUndefined();
+  expect(JSON.stringify(s)).not.toContain(token);
+  expect(JSON.stringify(s)).not.toMatch(/https?:\/\//);
+});
+
+test("server_status says nothing about GitHub access when nothing is configured", async () => {
+  const { setup } = setupDeps();
+  const s = (await call(deps(setup), "server_status")).structuredContent;
+  expect(s.github).toBeUndefined();
+  expect(s.missing.some((m: any) => /GitHub access|project for/.test(m.item))).toBe(false);
+});
+
 test("trust_workspaces refuses without confirm and records the operator's yes", async () => {
   const { setup, calls } = setupDeps();
   const d = deps(setup);

@@ -1427,14 +1427,29 @@ function normalizeRepo(input: string): { url: string; slug: string; branch: stri
  * state with the original checkout instead of being independent.
  * Branch default when none requested: dev → origin/HEAD → master → main.
  */
-function localBaseFor(url: string, requested: string | null): { path: string; branch: string } | null {
+function localClonesOf(url: string): Array<{ id: number; path: string; git: (...args: string[]) => string }> {
   const canon = url.toLowerCase().replace(/\.git$/, "");
-  const rows = db.query("SELECT path FROM projects").all() as { path: string }[];
-  for (const { path } of rows) {
+  const rows = db.query("SELECT id, path FROM projects").all() as { id: number; path: string }[];
+  const out: Array<{ id: number; path: string; git: (...args: string[]) => string }> = [];
+  for (const { id, path } of rows) {
     try { if (!statSync(join(path, ".git")).isDirectory()) continue; } catch { continue; }
     const git = (...args: string[]) => Bun.spawnSync(["git", "-C", path, ...args], { env: childEnvironment() }).stdout.toString().trim();
     const origin = git("remote", "get-url", "origin");
     if (!origin || origin.toLowerCase().replace(/\.git$/, "") !== canon) continue;
+    out.push({ id, path, git });
+  }
+  return out;
+}
+
+/** The registered project that is a full clone of this repository (owner/repo or a GitHub URL), if any. */
+export function projectCloneOf(repoInput: string): { id: number; path: string } | null {
+  const repo = normalizeRepo(repoInput);
+  const clone = repo ? localClonesOf(repo.url)[0] : undefined;
+  return clone ? { id: clone.id, path: clone.path } : null;
+}
+
+function localBaseFor(url: string, requested: string | null): { path: string; branch: string } | null {
+  for (const { path, git } of localClonesOf(url)) {
     const branch =
       requested ||
       (git("show-ref", "--verify", "refs/remotes/origin/dev") ? "dev" : "") ||

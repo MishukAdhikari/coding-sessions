@@ -93,6 +93,13 @@ export interface SetupSnapshot {
   claude_onboarding: boolean | null;
   browser: boolean;
   host: unknown;
+  /** GitHub access for the configured default repository and owners; absent when gh is not signed in or nothing is configured. */
+  github?: {
+    problems: Array<{ kind: "repo" | "owner"; target: string; reason?: string }>;
+    warning: string | null;
+    /** The background clone of the default repository as a project (CS_PREPARE_DEFAULT_REPO). */
+    default_repo_project?: { state: string; repo?: string; error?: string; retry?: string };
+  };
 }
 
 export interface SetupDeps {
@@ -182,7 +189,7 @@ export const TOOLS = [
   {
     name: "server_status",
     title: "Server setup status",
-    description: "One call for how ready this server is: app version and update channel, each agent (installed, version, signed in, Chat/ACP adapter ready), Claude Code onboarding, permission mode and the trust_workspaces setting, browser, disk and memory, doctor findings, Claude Code sessions blocked on a first-run screen, and missing: each thing still needed with the exact next MCP call (human: true where only a person can do it, such as a sign-in or a secret value). ready is true when nothing an agent can do is left. Never returns secrets or sign-in links.",
+    description: "One call for how ready this server is: app version and update channel, each agent (installed, version, signed in, Chat/ACP adapter ready), Claude Code onboarding, permission mode and the trust_workspaces setting, browser, disk and memory, doctor findings, Claude Code sessions blocked on a first-run screen, whether the GitHub token can read the default repository and owners (and the background project for the default repository), and missing: each thing still needed with the exact next MCP call (human: true where only a person can do it, such as a sign-in or a secret value). ready is true when nothing an agent can do is left. Never returns secrets or sign-in links.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
@@ -678,6 +685,15 @@ export async function serverStatus(deps: McpDeps, setup: SetupDeps) {
     missing.push({ item: "a project for Chat mode", optional: true, why: "Chat (acp) sessions launch only into a project; none is registered.",
       next: 'add_project {repo: "owner/repo", name: "app"} (or path of an existing ~/workspaces folder), then launch_session {project_id, mode: "acp"}' });
   }
+  for (const p of snap.github?.problems ?? []) {
+    missing.push({ item: `GitHub access to ${p.target}`, human: true,
+      why: `The stored GitHub token cannot read ${p.kind === "repo" ? "the default repository" : "the owner"} ${p.target}: ${p.reason ?? "not readable"}. Sessions from it fail to clone.`,
+      next: "The human fixes the token on GitHub (a fine-grained token's resource owner and repositories, the organization's approval of fine-grained tokens, SAML single sign-on authorization of a classic token, or the repo scope for private repositories), then pastes it again in the app under GitHub access." });
+  }
+  const prepared = snap.github?.default_repo_project;
+  if (prepared?.state === "failed" && prepared.retry) {
+    missing.push({ item: `project for ${prepared.repo}`, why: `Preparing the default repository as a project failed: ${prepared.error ?? "unknown error"}.`, next: prepared.retry });
+  }
   for (const f of findings) {
     if (f.status === "ok" || f.check === "Claude Code onboarding") continue;
     missing.push({ item: f.check, why: f.detail, next: f.fix ?? "doctor", ...(f.human ? { human: true } : {}) });
@@ -694,6 +710,7 @@ export async function serverStatus(deps: McpDeps, setup: SetupDeps) {
     claude_onboarding: snap.claude_onboarding,
     browser: snap.browser,
     host: snap.host,
+    ...(snap.github ? { github: snap.github } : {}),
     install_job: job ? { agents: job.agents, result: job.result, started_at: job.startedAt, finished_at: job.finishedAt } : null,
     doctor: findings,
     startup_screens: screens,

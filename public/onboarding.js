@@ -49,7 +49,9 @@
       if (!state) return;
       const { step, github, accounts } = state;
       const githubStatus = $("onboarding-github-status");
-      if (github?.authenticated) { githubStatus.textContent = `Connected as ${github.account ?? "your account"}`; githubStatus.dataset.tone = "positive"; }
+      const unreadable = Array.isArray(github?.access_problems) ? github.access_problems.map(p => p?.target).filter(Boolean) : [];
+      if (github?.authenticated && unreadable.length) { githubStatus.textContent = `Connected as ${github.account ?? "your account"}, but the token cannot read ${unreadable.join(", ")}`; githubStatus.dataset.tone = "warning"; }
+      else if (github?.authenticated) { githubStatus.textContent = `Connected as ${github.account ?? "your account"}`; githubStatus.dataset.tone = "positive"; }
       else if (github?.installed === false) { githubStatus.textContent = "Not available: gh is not installed on this server"; githubStatus.dataset.tone = "warning"; }
       else if (skipped()) { githubStatus.textContent = "Skipped"; githubStatus.dataset.tone = "warning"; }
       else { githubStatus.textContent = "Not connected"; delete githubStatus.dataset.tone; }

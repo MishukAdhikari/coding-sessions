@@ -285,6 +285,21 @@ The server's configuration is the starting value. A value changed in Settings is
 
 Legacy instances without an encryption key retain plaintext app-token compatibility. Adding a key encrypts subsequent token writes; it does not automatically rewrite old rows or backups. The application decrypts tokens for provider delivery, so encryption at rest does not hide them from the running account. Details: [secret handling and recovery](docs/security.md).
 
+### GitHub access
+
+**Settings → GitHub access** (or the first step of **Set up this server**) takes a personal access token and hands it to the GitHub CLI on the server. GitHub accepting the token says nothing about which repositories it can read, so right after saving, the app also checks the ones this server is configured for: the default repository (`CS_DEFAULT_REPO`) with `gh api repos/owner/repo`, and each owner in `CS_GITHUB_OWNERS` with `gh repo list owner --limit 1`. The answer is cached for five minutes.
+
+If one of them is out of reach, the token is still saved, and the sheet shows a warning that names the repository or owner, what GitHub answered (404: not visible to this token; 403 naming SAML: single sign-on), the likely causes and what to do. The usual causes:
+
+- a fine-grained token whose resource owner is not that account or organization, or that does not include the repository;
+- an organization that requires its approval of fine-grained tokens, still pending;
+- a classic token not authorized for the organization's SAML single sign-on;
+- a token without the `repo` scope, which private repositories need.
+
+Fix the token on GitHub and paste it again. The same problem shows as **Needs attention** in Settings and in the MCP tool `server_status` (a `missing` item with `human: true`). With no default repository and no owners configured, nothing is checked and nothing is shown.
+
+When the token can read the default repository, the app also clones it into `~/workspaces` in the background and registers it as a project, once: right after the token is saved, or at startup when GitHub access already works. Repository launches of it then copy that clone instead of cloning again. If a project for that repository already exists, nothing is cloned. A failure is logged and listed in `server_status` with the exact `add_project` call an agent can retry. `CS_PREPARE_DEFAULT_REPO=0` turns this off.
+
 ## Updates and removal
 
 ### Automatic app updates

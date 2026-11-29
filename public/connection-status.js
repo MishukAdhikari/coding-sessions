@@ -93,6 +93,10 @@
     github: data => {
       if (typeof data.installed !== "boolean" || typeof data.authenticated !== "boolean") throw new Error("Missing status");
       if (!data.installed) return state("warning", "Needs attention", "GitHub CLI is not installed on the server.");
+      const unreadable = Array.isArray(data.access_problems) ? data.access_problems.map(p => p?.target).filter(Boolean) : [];
+      if (data.authenticated && unreadable.length) {
+        return state("warning", "Needs attention", `Signed in, but the token cannot read ${unreadable.join(", ")}.`);
+      }
       return data.authenticated
         ? state("positive", "Connected", data.account ? `Signed in as ${data.account}.` : "GitHub sign-in is active.")
         : state("neutral", "Not connected", "Sign in to access your GitHub repositories.");
