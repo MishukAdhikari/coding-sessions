@@ -58,6 +58,28 @@ Header names must be plain tokens (letters, digits and `-`), values one line of 
 
 Adding a server grants nothing.
 
+## Adding a connector from the command line
+
+On the server, root can add a remote (HTTPS) connector with a bearer token without a browser, for example from a script that installs Coding Sessions and should leave new sessions already connected to an MCP server:
+
+```sh
+printf '%s\n' "$TOKEN" | sudo coding-sessions connector provision --name "Tools" --url https://mcp.example.com/mcp --token-stdin --json
+sudo coding-sessions connector list --json
+sudo coding-sessions connector remove --name "Tools" --json
+```
+
+`provision` reads the token as one line from standard input (`--token-stdin` is required; at a terminal it asks without echoing). The token never appears in the command line, the output or the log. Then it:
+
+1. **Adds or updates by name.** If a connector with that name (or tool prefix) exists, it keeps its id: a different URL replaces the URL (which clears the old token and tool grants, as in Settings), the token is replaced, and a disabled connector is enabled again. Otherwise a new remote connector is added. The usual URL and network rules apply. Local (stdio) connectors cannot be added or changed this way.
+2. **Tests the connection** and lists the server's tools.
+3. **Grants, only if the test succeeded:** every offered tool that has an agent-facing name, and new sessions of the agents in `--providers` (`all`, the default, or a list such as `claude,codex,command-code`). Sessions already running are not granted; they get the connector when resumed.
+
+A failed test (the server is unreachable, or rejects the token) does not fail the command: the connector stays saved, nothing new is granted, the output carries `check_error`, and the exit status is 0. Run `provision` again once the server works. A real failure, such as a refused URL or a storage error, prints `{"ok": false, "error": ...}` with `--json` and exits non-zero.
+
+With `--json`, `provision` prints one object: `{ok, id, name, created, url, tools_offered, tools_granted, providers, check_error?}`. `remove` prints `{ok, removed}` (`removed` is false when no connector had that name). `list` prints `{ok, connectors: [{id, name, url, auth_mode, enabled, tools_granted, providers}]}` and never a token.
+
+The command runs as the instance's service account with its environment, so it uses the same database and encryption key as the app. The running app picks up the new connector, token and grants on its next request; nothing is restarted. Each `provision` adds a line to the connector's recent activity in Settings (`connector added` or `connector updated`, from `root-cli`).
+
 ## Grant access
 
 Access stays off until you grant it at each level:

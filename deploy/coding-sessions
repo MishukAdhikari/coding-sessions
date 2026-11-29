@@ -819,6 +819,38 @@ cmd_reset_password() {
   printf '  %sEvery browser was signed out. Passkeys and CLI tokens keep working.%s\n' "$D" "$N"
 }
 
+# Remote MCP connectors without a browser (server/connector-cli.ts), for an operator or a script
+# that installs the app. provision adds or updates a bearer-token connector by name, tests it and
+# grants it to every agent; the running app uses the change on its next request, no restart.
+# The token is read from standard input only and never reaches argv, the log or the output.
+cmd_connector() {
+  need_root connector
+  local sub=${1:-} args=() token_stdin=0 tok rc=0 arg
+  local usage="usage: coding-sessions connector provision --name NAME --url URL --token-stdin [--providers all|claude,codex,command-code] [--json]
+       coding-sessions connector remove --name NAME [--json]
+       coding-sessions connector list [--json]"
+  case $sub in provision|remove|list) shift ;; *) die "$usage" ;; esac
+  args=("$@")
+  for arg in "${args[@]}"; do [[ $arg = --token-stdin ]] && token_stdin=1; done
+  load_instance
+  local cli=(server/connector-cli.ts "$sub" "${args[@]}")
+  if [[ $sub = provision ]]; then
+    ((token_stdin)) || die "connector provision reads the token from standard input: add --token-stdin"
+    if [[ -t 0 ]]; then
+      printf 'Bearer token: ' >&2; IFS= read -rs tok || true; printf '\n' >&2
+    else
+      IFS= read -r tok || true
+    fi
+    [[ -n ${tok//[[:space:]]/} ]] || { tok=''; die "no token on standard input; nothing was changed"; }
+    printf '%s\n' "$tok" | AS_INPUT=1 AS_CWD=$(app_dir) as_service "$(app_dir)/bin/bun" "${cli[@]}" || rc=$?
+    tok=''
+  else
+    AS_CWD=$(app_dir) as_service "$(app_dir)/bin/bun" "${cli[@]}" || rc=$?
+  fi
+  [[ $sub = list ]] || logger -t "coding-sessions@$INSTANCE" "connector $sub by ${SUDO_USER:-root} from the root CLI (exit $rc)" 2>/dev/null || true
+  return "$rc"
+}
+
 # The last-activity signal (CS_ACTIVITY_PORT, server/activity-signal.ts), for an idle check
 # on this machine. Fails when the signal is off, so a caller can fall back to its own checks.
 cmd_activity() {
@@ -971,6 +1003,11 @@ ${B}coding-sessions${N} $CLI_VERSION — set up and run a Coding Sessions server
        --no-link                         don't print the sign-in link (e.g. when an AI agent runs setup)
   sudo coding-sessions setup-link        one-time sign-in link (lost access, new device)
   sudo coding-sessions reset-password    new admin password; signs out browsers [--stdin] [--json]
+  sudo coding-sessions connector provision --name N --url URL --token-stdin [--providers all|a,b] [--json]
+                                         add or update a remote MCP connector by name, test it, grant
+                                         its tools to new sessions; the token is read from stdin
+  sudo coding-sessions connector remove --name N [--json]   remove a connector
+  sudo coding-sessions connector list [--json]              connectors, never their tokens
   sudo coding-sessions doctor [--fix]    check everything; --fix repairs owners and modes [--yes]
   sudo coding-sessions status            what's running, where, which version
   sudo coding-sessions activity [--json] when anything was last in use (CS_ACTIVITY_PORT)
@@ -991,6 +1028,7 @@ main() {
     setup|install) cmd_setup "$@" ;;
     setup-link|link) cmd_setup_link ;;
     reset-password) cmd_reset_password "$@" ;;
+    connector|connectors) cmd_connector "$@" ;;
     status) cmd_status ;;
     activity) cmd_activity "$@" ;;
     doctor) cmd_doctor "$@" ;;

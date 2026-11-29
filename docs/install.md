@@ -103,6 +103,7 @@ sudo coding-sessions agents update
 sudo coding-sessions browser install     add Playwright Chromium later
 sudo coding-sessions setup-link          a new one-time sign-in link
 sudo coding-sessions reset-password      a new admin password; signs out every browser
+sudo coding-sessions connector list      remote MCP connectors (provision, remove: see docs/connectors.md)
 sudo coding-sessions update [--agents]   update the CLI and the app (and agents)
 sudo coding-sessions logs [-f]
 sudo coding-sessions restart             agent sessions keep running

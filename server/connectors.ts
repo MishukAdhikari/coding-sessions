@@ -15,7 +15,7 @@ import { requestTokens, revokeTokens, sameAuthentication, scopeWithin, verifyIdT
 type Environment = Record<string, string | undefined>;
 /** "presets" covers every Command registered from an agent preset (cmd:<slug> launches). */
 export type Provider = "claude" | "codex" | "command-code" | "presets";
-const PROVIDERS: readonly Provider[] = ["claude", "codex", "command-code", "presets"];
+export const PROVIDERS: readonly Provider[] = ["claude", "codex", "command-code", "presets"];
 const providerOf = (launchProvider: string): Provider | null =>
   /^cmd:[a-z0-9][a-z0-9-]{0,30}$/.test(launchProvider) ? "presets"
     : PROVIDERS.includes(launchProvider as Provider) && launchProvider !== "presets" ? launchProvider as Provider : null;
@@ -287,6 +287,13 @@ export class Connectors {
 
   private client(row: Row): UpstreamClient {
     let client = this.clients.get(row.id);
+    // Another process (the root command line) may have changed the stored row. A client made for
+    // settings that are no longer current would refuse every request, so it is replaced. Closing it
+    // ends what it was running; those requests already fail their binding check before sending.
+    if (client && !this.current(row.id, this.binding.get(client))) {
+      client.close(); this.clients.delete(row.id);
+      client = undefined;
+    }
     if (!client && row.transport === "stdio") {
       const id = row.id;
       // Bound to the settings revision: a changed command, folder or secret list fails before spawning.
@@ -297,7 +304,7 @@ export class Connectors {
         secrets: () => this.knownSecrets(id),
         onToolsChanged: () => { this.db.query("UPDATE mcp_connectors SET catalog_stale=1 WHERE id=? AND auth_epoch=?").run(id, bound.epoch); },
       });
-      this.clients.set(id, client);
+      this.clients.set(id, client); this.binding.set(client, bound);
     }
     if (!client) {
       const url = this.endpoint(row);
@@ -316,9 +323,16 @@ export class Connectors {
         onAuthRejected: token => this.authRejected(id, bound.epoch, token),
         onToolsChanged: () => { this.db.query("UPDATE mcp_connectors SET catalog_stale=1 WHERE id=? AND url=?").run(id, bound.url); },
       });
-      this.clients.set(id, client);
+      this.clients.set(id, client); this.binding.set(client, bound);
     }
     return client;
+  }
+  /** The settings revision each cached client was made for. */
+  private readonly binding = new WeakMap<UpstreamClient, Bound>();
+  /** Whether the stored row still matches a client's binding: every settings change moves the URL, the token or the epoch. */
+  private current(id: string, bound: Bound | undefined): boolean {
+    const row = bound ? this.row(id) : null;
+    return !!row && !!bound && !!row.enabled && row.url === bound.url && row.credential === bound.credential && row.auth_epoch === bound.epoch;
   }
   /** The token is bound to the connector and its origin; it is opened only for a request and never returned. */
   private context(id: string, url: string): string { return `mcp-connector:${id}:${new URL(url).origin}`; }
@@ -890,6 +904,13 @@ export class Connectors {
       if (identity && await this.deps.isLive(identity)) ids.add(identity.launch_id);
     }
     return ids;
+  }
+
+  /** A settings change made outside the browser, logged with the calls. Never carries a credential. */
+  recordChange(id: string, change: "added" | "updated", via: "root-cli"): void {
+    this.must(id);
+    this.db.query("INSERT INTO connector_audit (at,connector_id,launch_id,provider,session_name,tool,outcome,duration_ms) VALUES (?,?,NULL,NULL,?,?,'configured',0)")
+      .run(this.now(), id, via, `connector ${change}`);
   }
 
   audit(id: string, limit = 25) {
