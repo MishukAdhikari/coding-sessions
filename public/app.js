@@ -619,6 +619,7 @@
           <span class="card-name">${escapeHtml(a.name)}</span>
           <span class="card-sub">${escapeHtml(middlePath(a.project || "—"))}</span>
           <span class="card-status">· Ended ${agoStr(a.endedAt)}${ran && ran !== "just now" ? ` · ran ${ran}` : ""}</span>
+          ${a.endDetail ? `<span class="card-sub card-end-reason" title="${escapeHtml(a.endDetail)}">Setup failed: ${escapeHtml(String(a.endDetail).split("\n").pop())}</span>` : ""}
         </span>
         <span class="card-side"><span class="chip ${providerChipClass(provider)}">${escapeHtml(providerName(provider))}</span>${a.model ? `<br><span class="chip chip-model">${escapeHtml(a.model)}</span>` : ""}${a.workspacePresent ? '<br><span class="chip">folder kept</span>' : ""}</span>`;
       card.addEventListener("click", () => confirmArchived(a));
@@ -1584,7 +1585,9 @@
     const provider = providerOf(a);
     const displayName = providerName(provider);
     $("confirm-title").textContent = `“${a.name}”`;
-    $("confirm-body").textContent = a.canResume
+    $("confirm-body").textContent = a.endDetail
+      ? `Ended ${agoStr(a.endedAt)}, while its workspace was set up, before ${displayName} started: ${a.endDetail.replace(/\n/g, " · ")}. Fix that and start a new session.`
+      : a.canResume
       ? `Ended ${agoStr(a.endedAt)}. Resume it with ${displayName} in the same folder, or remove it from history.`
       : `Ended ${agoStr(a.endedAt)}. Its folder or exact conversation is unavailable, so it can't be resumed.`;
     $("btn-confirm").textContent = "Remove from history";

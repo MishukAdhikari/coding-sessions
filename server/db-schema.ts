@@ -111,6 +111,9 @@ export function applyDatabaseSchema(database: Database): void {
   // Launch mode: "terminal" (the agent's TUI) or "acp" (Chat mode through the ACP bridge).
   addColumn(database, "ALTER TABLE launches ADD COLUMN mode TEXT NOT NULL DEFAULT 'terminal'");
   addColumn(database, "ALTER TABLE archive ADD COLUMN mode TEXT NOT NULL DEFAULT 'terminal'");
+  // With end_reason 'setup_failed': the last lines of the workspace's setup log, credentials
+  // redacted, so an agent can tell why a session ended before its agent started.
+  addColumn(database, "ALTER TABLE archive ADD COLUMN end_detail TEXT");
 
   database.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS launches_launch_id_idx ON launches (launch_id);

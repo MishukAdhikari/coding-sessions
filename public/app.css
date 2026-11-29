@@ -66,6 +66,7 @@ h1, h2 { text-wrap: balance; line-height: 1.1; }
 .card-name { font-size: 18px; font-weight: 600; letter-spacing: -.015em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-sub { color: var(--text-secondary); font: 12px/1.6 var(--font-data); margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-status { margin-top: 5px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
+.card-sub.card-end-reason { color: var(--red); white-space: normal; overflow-wrap: anywhere; }
 .card[data-activity="running"] .card-status,
 .card[data-activity="starting"] .card-status,
 .card[data-activity="waiting"] .card-status { color: var(--status-working); }
