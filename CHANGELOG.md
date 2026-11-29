@@ -7,6 +7,21 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+### Added
+- Remote MCP connectors from the command line, without a browser:
+  `sudo coding-sessions connector provision --name NAME --url URL --token-stdin` adds a
+  bearer-token connector, or updates the one with that name (new URL or token, same id), tests
+  it, and when the test succeeds grants every offered tool to new sessions of every agent
+  (`--providers` narrows it). A failed test keeps the connector, grants nothing and reports
+  `check_error`. `connector remove` and `connector list` (never showing a token) go with it, and
+  `--json` gives one object for scripts. The token is read from standard input only. See
+  [docs/connectors.md](docs/connectors.md#adding-a-connector-from-the-command-line).
+
+### Fixed
+- The app uses a connector changed by another process (such as the command above) on its next
+  request. Before, a connection it had cached for the old token or URL kept refusing calls with
+  "This connector changed; the request was not sent" until the service restarted.
+
 ## [0.26.0] - 2026-11-29
 
 ### Added

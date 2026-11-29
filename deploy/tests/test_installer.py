@@ -129,6 +129,23 @@ n=$(( $(cat {count}) + 1 )); echo $n > {count}
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("run as root", result.stderr)
 
+    def test_connector_command_is_root_only_and_keeps_the_token_off_argv_and_logs(self):
+        cli = (ROOT / "deploy/coding-sessions").read_text()
+        body = cli.split("cmd_connector() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("need_root connector", body)
+        self.assertIn("connector|connectors) cmd_connector \"$@\" ;;", cli)
+        self.assertIn('printf \'%s\\n\' "$tok" | AS_INPUT=1', body)
+        self.assertIn("tok=''", body)
+        log = [line for line in body.splitlines() if "logger" in line]
+        self.assertEqual(len(log), 1)
+        self.assertNotIn("$tok", log[0])
+        self.assertNotIn("args", log[0])
+        self.assertIn("sudo coding-sessions connector provision --name N --url URL --token-stdin", cli)
+        result = subprocess.run(["bash", str(ROOT / "deploy/coding-sessions"), "connector", "list"], capture_output=True, text=True)
+        if os.geteuid() != 0:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("run as root", result.stderr)
+
     def test_app_updater_picks_newest_stable_release_tag(self):
         result = subprocess.run(["bash", str(ROOT / "deploy/update-app"), "--newest-release"],
             input="v0.1.9\nv0.10.0\nv0.2.0\nv1.0.0-rc1\nnot-a-tag\nv0.9.12\n", capture_output=True, text=True)
