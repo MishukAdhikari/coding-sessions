@@ -7,6 +7,8 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-11-29
+
 ### Added
 - First-run setup in the browser. After sign-in, a new server shows **Set up this server**:
   first connect GitHub (or skip it when you only use public repositories), then sign in at
