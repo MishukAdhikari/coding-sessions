@@ -1,5 +1,5 @@
 /* Coding Sessions — service worker: network-first app shell, offline fallback */
-const CACHE = "xs-v96";
+const CACHE = "xs-v97";
 const ASSETS = [
   "/",
   "/app.css",
@@ -17,6 +17,7 @@ const ASSETS = [
   "/fonts/instrument-sans.ttf",
   "/command-palette.js",
   "/agent-auth.js",
+  "/onboarding.js",
   "/app.js",
   "/term.html",
   "/term.js",

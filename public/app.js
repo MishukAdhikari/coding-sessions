@@ -28,6 +28,7 @@
   let capabilities = null;
   let capabilitiesResolved = false;
   let agentAuth = null;
+  let onboarding = null; // first-run setup steps (onboarding.js)
   let cliUpdatePoll = null;
 
   const LEGACY_CLAUDE_CAPABILITIES = {
@@ -325,6 +326,8 @@
     }
     if (cliLoginCode) openCliLogin();
     openSecretRequestLink();
+    // A new server: GitHub, then an agent (onboarding.js). A sheet opened by a link above goes first.
+    capabilitiesLoaded.then(() => onboarding?.maybeOpen());
     // Back from chat or the terminal on a page iOS had discarded: return to where
     // the list was (saved in its history entry before leaving).
     refresh(true).then(() => {
@@ -792,6 +795,7 @@
     $("app").inert = false;
     if (closedCodexAuth) agentAuth?.dismissCodexAuth();
     if (el.id === "sheet-agent-auth") agentAuth?.dismissAccounts();
+    if (!keepHistory) onboarding?.sheetClosed(el.id);
     $("scrim").classList.remove("show");
     el.classList.remove("show");
     if (keepHistory) el.hidden = true;
@@ -951,7 +955,10 @@
     updateNamePreview();
   });
 
-  $("btn-new").addEventListener("click", () => {
+  $("btn-new").addEventListener("click", async () => {
+    // Until GitHub is settled and an agent is signed in, New session shows the setup steps instead.
+    // Once set up the drawer opens at once (no await): only an unchecked or unfinished setup waits.
+    if (onboarding && !onboarding.ready() && !(await onboarding.gate())) return;
     selectedProject = defaultRepository() ? FRESH_DEFAULT : null;
     showSharedFolders = !defaultRepository();
     $("input-name").value = "";
@@ -2038,6 +2045,13 @@
     openTerminal: (body, label) => openWebTerminal(body, label),
   });
 
+  onboarding = window.createOnboarding({
+    $, api, openSheet, closeSheet, showToast, registeredCommands,
+    currentSheet: () => openSheetEl?.id ?? null,
+    openGithub: () => $("btn-github-auth").click(),
+    openAgents: () => agentAuth.openAccounts(),
+  });
+
   /* ---------- projects ---------- */
 
   $("btn-projects").addEventListener("click", async () => {
@@ -2346,6 +2360,7 @@
       const r = await api("/api/github-auth/token", { method: "POST", body: JSON.stringify({ token }) });
       $("input-github-token").value = "";
       showToast(r.account ? `GitHub connected as ${r.account}` : "GitHub token saved");
+      if (onboarding?.isActive()) { closeSheet(); return; } // back to the setup steps
       loadGithubStatus();
     } catch (e) {
       showToast(e.message);

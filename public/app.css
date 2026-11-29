@@ -597,3 +597,11 @@ img, svg { -webkit-user-drag: none; }
 .secret-import-table .si-reason { font-size: 12px; margin-top: 2px; }
 .secret-import-table .si-use { margin-top: 6px; }
 .si-leave-out { font-size: 13px; display: flex; gap: 8px; align-items: center; }
+
+/* First-run setup (onboarding.js): the two steps, the current one stands out. */
+.onboarding-steps { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-3); }
+.onboarding-step { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: 12px; }
+.onboarding-step[data-state="current"] { border-color: var(--action-primary); }
+.onboarding-step[data-state="todo"] { opacity: .6; }
+.onboarding-step-title { font-weight: 600; }
+.onboarding-step .btn-big { margin-top: 0; }

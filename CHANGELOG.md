@@ -7,6 +7,13 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+### Added
+- First-run setup in the browser. After sign-in, a new server shows **Set up this server**:
+  first connect GitHub (or skip it when you only use public repositories), then sign in at
+  least one coding agent (Claude Code, Codex, Command Code or a Command you added). Until an
+  agent is signed in, New session opens these steps instead of the launch sheet. A server that
+  is already set up never sees them, and a server that cannot answer never blocks a session.
+
 ### Fixed
 - The installer no longer stops when one apt repository fails to refresh, for example a
   third-party mirror in the middle of a sync ("File has unexpected size … Mirror sync in

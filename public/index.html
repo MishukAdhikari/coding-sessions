@@ -33,7 +33,7 @@
 <link rel="apple-touch-startup-image" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/icons/startup-1320x2868-dark.png">
 <script src="/theme.js?v=2"></script>
 <script src="/native.js?v=1"></script>
-<link rel="stylesheet" href="/app.css?v=57">
+<link rel="stylesheet" href="/app.css?v=58">
 <script src="/vendor/webauthn.js"></script>
 </head>
 <body>
@@ -407,12 +407,33 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
   <button class="btn btn-ghost btn-big" data-close>Close</button>
 </div>
 
+<div id="sheet-onboarding" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-onboarding-heading" tabindex="-1" hidden>
+  <div class="grab"></div><button class="sheet-close" type="button" data-close aria-label="Close dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  <h2 class="sheet-title" id="sheet-onboarding-heading">Set up this server</h2>
+  <p class="sheet-body">Two steps before your first session: GitHub access, so agents can clone and push your repositories, then a coding agent signed in to your own account.</p>
+  <ol class="onboarding-steps">
+    <li id="onboarding-step-github" class="onboarding-step" data-state="current">
+      <span class="onboarding-step-title">1. Connect GitHub</span>
+      <span id="onboarding-github-status" class="connection-status" role="status">Checking…</span>
+      <button id="btn-onboarding-github" class="btn btn-primary btn-big" type="button">Connect GitHub</button>
+      <button id="btn-onboarding-github-skip" class="btn btn-ghost" type="button">Skip: I only use public repositories</button>
+    </li>
+    <li id="onboarding-step-agent" class="onboarding-step" data-state="todo">
+      <span class="onboarding-step-title">2. Sign in a coding agent</span>
+      <span id="onboarding-agent-status" class="connection-status" role="status">Checking…</span>
+      <button id="btn-onboarding-agent" class="btn btn-primary btn-big" type="button" disabled>Sign in an agent</button>
+    </li>
+  </ol>
+  <p id="onboarding-required" class="hint">At least one agent must be signed in to start a session: Claude Code, Codex, Command Code or a Command you added.</p>
+  <button id="btn-onboarding-done" class="btn btn-primary btn-big" type="button" hidden>Start using Coding Sessions</button>
+</div>
+
 <div id="sheet-welcome" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-welcome-heading" tabindex="-1" hidden>
   <div class="grab"></div><button class="sheet-close" type="button" data-close aria-label="Close dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
   <h2 class="sheet-title" id="sheet-welcome-heading">You're in</h2>
   <p class="sheet-body">That link worked once and is now used up. Add a passkey so you can sign in from this device with Face ID, Touch ID or your device PIN.</p>
   <button id="btn-welcome-passkey" class="btn btn-primary btn-big">Add a passkey</button>
-  <p class="hint">Next: install agents in Settings → Agent authentication. Lost access later? Run <code>sudo coding-sessions setup-link</code> on the server.</p>
+  <p class="hint">Next: connect GitHub and sign in a coding agent. Lost access later? Run <code>sudo coding-sessions setup-link</code> on the server.</p>
   <button class="btn btn-ghost btn-big" data-close>Later</button>
 </div>
 
@@ -944,6 +965,7 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
 
 <script src="/command-palette.js?v=1"></script>
 <script src="/agent-auth.js?v=14"></script>
+<script src="/onboarding.js?v=1"></script>
 <script src="/session-search.js?v=1"></script>
 <script src="/session-status.js?v=3"></script>
 <script src="/connection-status.js?v=5"></script>
@@ -952,6 +974,6 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
 <script src="/secrets.js?v=3"></script>
 <script src="/secret-request.js?v=1"></script>
 <script src="/launch-mode.js?v=1"></script>
-<script src="/app.js?v=70"></script>
+<script src="/app.js?v=71"></script>
 </body>
 </html>
