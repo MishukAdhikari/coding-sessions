@@ -19,7 +19,7 @@ import { cookieValue, hasBrowserSession } from "./browser-session";
 import { handleCodexAuthRoute } from "./codex-auth-route";
 import { handleGithubAuthRoute } from "./github-auth-route";
 import { githubStatus, saveGithubToken, removeGithubAuth, runGh } from "./github-auth";
-import { createGithubAccess } from "./github-access";
+import { createGithubAccess, type GithubAccessReport } from "./github-access";
 import { createDefaultRepoProject } from "./default-repo-project";
 import { validateProjectPath } from "./project-path";
 import { hostStats } from "./host-stats";
@@ -127,45 +127,58 @@ const defaultRepoProject = createDefaultRepoProject({
   findProject: projectCloneOf,
 });
 
-/** The access report when gh is signed in and something is configured; never blocks on a failure. */
+const accessProblems = (report: GithubAccessReport) => report.problems.map(({ kind, target, reason }) => ({ kind, target, reason }));
+
+/** The access report when gh is signed in and something is configured, awaited (startup only). */
 async function githubAccessReport() {
   const status = await githubStatus().catch(() => null);
   if (!status?.authenticated) return null;
   return githubAccess.report().catch(() => null);
 }
 
+/** server_status: from the cache only; a missing or stale report is refreshed in the background. */
 async function githubSnapshot(): Promise<{ github?: SetupSnapshot["github"] }> {
-  const report = await githubAccessReport();
+  const status = await githubStatus().catch(() => null);
+  const { report, checking } = status?.authenticated ? githubAccess.peek() : { report: null, checking: false };
   const prepared = defaultRepoProject.state();
   const showPrepared = prepared.state === "preparing" || prepared.state === "ready" || prepared.state === "failed";
-  if (!report?.configured && !showPrepared) return {};
+  if (!report?.configured && !checking && !showPrepared) return {};
   return { github: {
-    problems: (report?.problems ?? []).map(({ kind, target, reason }) => ({ kind, target, reason })),
+    problems: report ? accessProblems(report) : [],
     warning: report?.warning ?? null,
+    ...(checking ? { access_checking: true } : {}),
     ...(showPrepared ? { default_repo_project: prepared } : {}),
   } };
 }
 
+/** The whole token save answers within this, check included; a slower check goes on in the background. */
+const SAVE_BUDGET_MS = 10_000;
+
 /** Save the token, then check it can read the configured repositories; a problem warns, it never blocks the save. */
 async function saveGithubTokenChecked(token: string) {
+  const started = Date.now();
   const saved = await saveGithubToken(token);
   if (!saved.ok) return saved;
   githubAccess.invalidate();
-  const report = await githubAccess.report(true).catch(() => null);
-  void defaultRepoProject.run(report).catch(() => {});
-  return {
-    ...saved,
-    ...(report?.warning ? { access_warning: report.warning, access_problems: report.problems.map(({ kind, target, reason }) => ({ kind, target, reason })) } : {}),
-  };
+  const check = githubAccess.report(true).catch(() => null);
+  void check.then((report) => defaultRepoProject.run(report)).catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), Math.max(1_000, SAVE_BUDGET_MS - (Date.now() - started))); });
+  const report = await Promise.race([check, late]).finally(() => clearTimeout(timer));
+  if (report === "late") return { ...saved, access_checking: true };
+  return { ...saved, ...(report?.warning ? { access_warning: report.warning, access_problems: accessProblems(report) } : {}) };
 }
 
+/** Never waits on GitHub for the access check: the cached answer, or access_checking while one runs. */
 async function githubStatusChecked() {
   const status = await githubStatus();
   if (!status.authenticated) return status;
-  const report = await githubAccess.report().catch(() => null);
-  return report?.warning
-    ? { ...status, access_warning: report.warning, access_problems: report.problems.map(({ kind, target, reason }) => ({ kind, target, reason })) }
-    : status;
+  const { report, checking } = githubAccess.peek();
+  return {
+    ...status,
+    ...(checking ? { access_checking: true } : {}),
+    ...(report?.warning ? { access_warning: report.warning, access_problems: accessProblems(report) } : {}),
+  };
 }
 
 /** server_status, setup_agents, doctor and trust_workspaces over MCP (server/server-setup.ts). */

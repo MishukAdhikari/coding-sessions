@@ -134,13 +134,31 @@ export function createGithubAccess(options: { run: GhRunner; config: () => Githu
     },
     /** The last report, without asking GitHub. */
     cached: (): GithubAccessReport | null => cache?.report ?? null,
+    /**
+     * Never waits on GitHub: the cached report for the current configuration, or null.
+     * When it is missing or stale, a check starts in the background and checking is true.
+     */
+    peek(): { report: GithubAccessReport | null; checking: boolean } {
+      const key = keyOf(options.config());
+      const current = cache && cache.key === key ? cache.report : null;
+      const fresh = !!current && now() - current.checked_at < ttl;
+      if (!fresh) void this.report().catch(() => {});
+      return { report: current, checking: !fresh };
+    },
     invalidate(): void { cache = null; },
   };
 }
 
 export type GithubAccess = ReturnType<typeof createGithubAccess>;
 
-/** Token shapes gh and git could print, masked before anything leaves the server. */
+/**
+ * Token shapes gh and git could print, masked before anything leaves the server. A bare
+ * 40-hex string is masked only next to token context (after token, authorization, bearer
+ * or password, or as a URL's userinfo), so a plain git SHA stays readable.
+ */
 export function redactTokens(text: string): string {
-  return text.replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{22,}|[0-9a-f]{40})\b/g, "•••");
+  return text
+    .replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{22,})\b/g, "•••")
+    .replace(/(\b(?:token|authorization|bearer|basic|password|passwd|pat)\b["']?\s*[:=]?\s*(?:(?:bearer|basic|token)\s+)?["']?)[0-9a-f]{40}\b/gi, "$1•••")
+    .replace(/(:\/\/(?:[^\s/@:]*:)?)[0-9a-f]{40}(?=@)/gi, "$1•••");
 }

@@ -97,6 +97,8 @@ export interface SetupSnapshot {
   github?: {
     problems: Array<{ kind: "repo" | "owner"; target: string; reason?: string }>;
     warning: string | null;
+    /** A check is running in the background; server_status again shortly for its answer. */
+    access_checking?: boolean;
     /** The background clone of the default repository as a project (CS_PREPARE_DEFAULT_REPO). */
     default_repo_project?: { state: string; repo?: string; error?: string; retry?: string };
   };

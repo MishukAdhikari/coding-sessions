@@ -2332,7 +2332,9 @@
 
   /* ---------- GitHub access (gh) ---------- */
 
-  async function loadGithubStatus() {
+  let githubRecheck = null;
+  async function loadGithubStatus({ recheck = true } = {}) {
+    clearTimeout(githubRecheck);
     const el = $("github-status");
     try {
       const s = await api("/api/github-auth/status");
@@ -2341,6 +2343,11 @@
       else el.textContent = "Not connected. Paste a token below.";
       $("btn-github-logout").hidden = !s.authenticated;
       showGithubAccessWarning(s.authenticated ? s.access_warning : null);
+      if (s.authenticated && s.access_checking && !s.access_warning) {
+        // The server checks which configured repositories the token can read in the background: ask once more shortly.
+        el.textContent += " Checking access to the configured repositories…";
+        if (recheck) githubRecheck = setTimeout(() => loadGithubStatus({ recheck: false }), 4000);
+      }
     } catch (e) { el.textContent = e.message; }
   }
 

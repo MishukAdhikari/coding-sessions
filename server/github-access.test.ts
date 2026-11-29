@@ -105,8 +105,30 @@ test("reports are cached for a few minutes and refreshed on demand or when the c
   expect(access.cached()?.default_repo?.target).toBe("owner/other");
 });
 
-test("token shapes are masked", () => {
+test("token shapes are masked; a plain git SHA is not", () => {
+  const hex = "0123456789abcdef0123456789abcdef01234567";
   expect(redactTokens(`clone failed for ${TOKEN} and ghp_${"x".repeat(36)}`)).toBe("clone failed for ••• and •••");
+  expect(redactTokens(`token ${hex}`)).toBe("token •••");
+  expect(redactTokens(`Authorization: Bearer ${hex}`)).toBe("Authorization: Bearer •••");
+  expect(redactTokens(`password=${hex}`)).toBe("password=•••");
+  expect(redactTokens(`https://${hex}@github.com/owner/repo.git`)).toBe("https://•••@github.com/owner/repo.git");
+  expect(redactTokens(`https://x-access-token:${hex}@github.com/owner/repo.git`)).toBe("https://x-access-token:•••@github.com/owner/repo.git");
+  expect(redactTokens(`HEAD is now at ${hex} fix: something`)).toBe(`HEAD is now at ${hex} fix: something`);
+  expect(redactTokens(`fatal: reference is not a tree: ${hex}`)).toBe(`fatal: reference is not a tree: ${hex}`);
+});
+
+test("peek never waits on GitHub: empty or stale answers checking and refreshes in the background", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const run: GhRunner = async () => { await gate; return READABLE; };
+  let clock = 1_000;
+  const access = createGithubAccess({ run, config: () => ({ defaultRepo: "owner/repo", owners: [] }), now: () => clock });
+  expect(access.peek()).toEqual({ report: null, checking: true });
+  release();
+  await access.report();
+  expect(access.peek()).toMatchObject({ checking: false, report: { problems: [] } });
+  clock += 301_000;
+  expect(access.peek()).toMatchObject({ checking: true, report: { configured: true } });
 });
 
 /* ---------- through a gh stub on PATH ---------- */
