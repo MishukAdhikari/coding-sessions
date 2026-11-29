@@ -9,7 +9,7 @@ function harness(repository = "") {
   const elements = new Map();
   const requests = [];
   const state = { projects: [], selectedProject: null, FRESH_DEFAULT: "fresh", defaultRepository: () => repository, showSharedFolders: false,
-    chosenRepo: null, chosenBranch: null, branchList: [], branchToken: 0, launchDrawerRequest: 0,
+    chosenRepo: null, chosenBranch: null, branchList: [], branchToken: 0, launchDrawerRequest: 0, onboarding: null,
     openSheetEl: null, reposLoading: false, allRepos: [], renders: 0, opens: 0,
     $: id => {
       if (!elements.has(id)) elements.set(id, { value: "", hidden: false, textContent: "", addEventListener: (_, fn) => { state.click = fn; } });
@@ -211,4 +211,17 @@ test("an ACP session's chat link opens the chat page in ACP mode", () => {
   expect(Object.fromEntries(acp.searchParams)).toEqual({ id: "m:cs-fix", name: "fix", mode: "acp", agent: "Codex" });
   const transcript = new URL(context.chatUrl({ id: "m:cs-fix", name: "fix", mode: "terminal" }, "claude"), "https://cs.example");
   expect(Object.fromEntries(transcript.searchParams)).toEqual({ id: "m:cs-fix", name: "fix" });
+});
+
+test("New session waits for the setup steps only while they are unfinished", async () => {
+  const held = harness();
+  let gates = 0;
+  held.state.onboarding = { ready: () => false, gate: async () => { gates++; return false; } };
+  await held.state.click();
+  expect(gates).toBe(1);
+  expect(held.state.openSheetEl).toBe(null);
+  const ready = harness();
+  ready.state.onboarding = { ready: () => true, gate: async () => { throw new Error("not asked once set up"); } };
+  ready.state.click();
+  expect(ready.state.openSheetEl.id).toBe("sheet-new");
 });

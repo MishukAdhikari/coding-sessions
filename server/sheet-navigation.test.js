@@ -62,7 +62,7 @@ function harness() {
     window, history: browser.history,
     document, $: id => id === "scrim" ? scrim : id === "app" ? app : sheets.get(id),
     requestAnimationFrame: fn => fn(), setTimeout: fn => timers.push(fn), clearTimeout() {},
-    cliUpdatePoll: 1, agentAuth: { refreshAccounts() {}, dismissAccounts() { dismissed++; } },
+    cliUpdatePoll: 1, agentAuth: { refreshAccounts() {}, dismissAccounts() { dismissed++; } }, onboarding: null,
   };
   const start = source.indexOf("  let openSheetEl = null;");
   runInNewContext(source.slice(start, source.indexOf('  document.addEventListener("keydown"', start)), context);
