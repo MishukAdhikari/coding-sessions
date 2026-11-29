@@ -22,7 +22,12 @@ main() {
   if ! command -v git >/dev/null; then
     command -v apt-get >/dev/null || { echo "This installer supports Ubuntu and Debian. Elsewhere, use Docker: docs/docker.md" >&2; exit 1; }
     echo "Installing git…"
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    # A third-party repository mid-sync fails apt-get update for every source: retry, then go on with what it got.
+    local try
+    for try in 1 2 3; do
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq && break
+      if (( try < 3 )); then sleep $((try * 10)); else echo "apt-get update still fails for a source (above); going on with the package lists it has" >&2; fi
+    done
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null
   fi
 

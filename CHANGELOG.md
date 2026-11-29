@@ -7,6 +7,12 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+### Fixed
+- The installer no longer stops when one apt repository fails to refresh, for example a
+  third-party mirror in the middle of a sync ("File has unexpected size … Mirror sync in
+  progress?"). `apt-get update` is retried twice, then setup goes on with the package lists it
+  has; a package that is really missing still fails the install step that needs it.
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

@@ -2,6 +2,7 @@ import grp
 import json
 import os
 import platform
+import re
 import pwd
 import socket
 import stat
@@ -21,6 +22,45 @@ class InstallerContractTests(unittest.TestCase):
             "--instance", "demo", "--origin", "https://sessions.example.test",
             "--port", "9121", "--bun", "/bin/sh", *extra,
         ], capture_output=True, text=True)
+
+    def run_apt_refresh(self, script, fails):
+        text = (ROOT / script).read_text()
+        helper = "apt_refresh() {" + text.split("apt_refresh() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            count = Path(tmp) / "count"
+            count.write_text("0")
+            fake = Path(tmp) / "apt-get"
+            fake.write_text(f"""#!/bin/bash
+n=$(( $(cat {count}) + 1 )); echo $n > {count}
+(( n > {fails} ))
+""")
+            fake.chmod(0o755)
+            body = helper + "sleep() { :; }\nset -euo pipefail\napt_refresh\necho after\n"
+            result = subprocess.run(["bash", "-c", body], capture_output=True, text=True,
+                                    env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"})
+            return result, int(count.read_text())
+
+    def test_apt_refresh_retries_a_failing_update_and_never_stops_the_install(self):
+        for script in ("deploy/install-ubuntu", "deploy/coding-sessions"):
+            with self.subTest(script=script, case="recovers"):
+                result, calls = self.run_apt_refresh(script, 2)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, 3)
+                self.assertIn("after", result.stdout)
+                self.assertNotIn("still fails", result.stderr)
+            with self.subTest(script=script, case="still failing"):
+                result, calls = self.run_apt_refresh(script, 99)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, 3)
+                self.assertIn("after", result.stdout)
+                self.assertIn("still fails for a source", result.stderr)
+        for script in ("deploy/install-ubuntu", "deploy/coding-sessions", "deploy/install.sh"):
+            with self.subTest(script=script, case="no bare update"):
+                # Every real apt-get update is the retried one inside the helper or install.sh's loop.
+                calls = re.findall(r"^\s*(?:DEBIAN_FRONTEND=\S+\s+)?apt-get update.*$", (ROOT / script).read_text(), re.M)
+                self.assertTrue(calls)
+                for line in calls:
+                    self.assertRegex(line, r"&& (return 0|break)$")
 
     def test_valid_check_is_nonmutating_and_uses_instance_paths(self):
         result = self.check()
