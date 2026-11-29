@@ -135,6 +135,73 @@ test("a launch that fails before the agent is ready reports it instead of queuei
   expect(sent).toEqual([]);
 });
 
+const SETUP_REASON = "remote: Repository not found.\nfatal: repository 'https://github.com/example-owner/private-repo.git/' not found";
+
+test("a repo launch the app's GitHub access cannot read is an error with a code and a hint, not a launch", async () => {
+  const message = "Can't read example-owner/private-repo with this server's GitHub access: the repository is private or not included in the app's GitHub access.";
+  const { deps } = harness({ launch: async () => ({ ok: false, error: message, code: "repo_unreadable" }) });
+  const r = await call(deps, "launch_session", { name: "pr-review", agent: "claude", repo: "example-owner/private-repo", prompt: "review" });
+  expect(r.isError).toBe(true);
+  expect(r.structuredContent.error.code).toBe("not_found");
+  expect(r.structuredContent.error.message).toBe(message);
+  expect(r.structuredContent.error.next).toContain("GitHub access (gh)");
+  await settleQueuedPrompts();
+});
+
+test("a session that ended during setup says why, and is not offered for resume", async () => {
+  const endInfo = () => ({ archiveId: 9, canResume: false, endReason: SETUP_REASON });
+  const { deps } = harness({
+    listSessions: async () => [],
+    endInfo,
+    listArchive: () => [{ id: 9, provider: "claude", name: "pr-review", initial: "P", project: "/srv/workspaces/pr-review", claudeUrl: null, remoteControl: true, resumeId: null, model: null, startedAt: 1, endedAt: 2, workspacePresent: false, canResume: false, mode: "terminal", sessionId: "m:cs-pr-review", endDetail: SETUP_REASON }],
+  });
+  const wait = (await call(deps, "wait_for_session", { session_id: "m:cs-pr-review" })).structuredContent;
+  expect(wait).toMatchObject({ state: "ended", reason: "ended", screen: null, archive_id: 9, can_resume: false, end_reason: SETUP_REASON });
+  expect(wait.next).not.toContain("resume_session");
+  expect(wait.next).toContain("launch_session again");
+
+  const read = (await call(deps, "read_session", { session_id: "m:cs-pr-review" })).structuredContent;
+  expect(read).toMatchObject({ state: "ended", screen: null, can_resume: false, end_reason: SETUP_REASON });
+  expect(read.next).not.toContain("resume_session");
+
+  const list = (await call(deps, "list_sessions", { include_ended: true })).structuredContent;
+  expect(list.ended[0]).toMatchObject({ archive_id: 9, can_resume: false, end_reason: SETUP_REASON });
+
+  // An unknown id is still not found.
+  const missing = harness({ listSessions: async () => [], endInfo: () => null }).deps;
+  expect((await call(missing, "read_session", { session_id: "m:cs-nope" })).structuredContent.error.code).toBe("not_found");
+});
+
+test("an ended session that can be resumed points at its archive row", async () => {
+  const { deps } = harness({ listSessions: async () => [], endInfo: () => ({ archiveId: 4, canResume: true, endReason: null }) });
+  const wait = (await call(deps, "wait_for_session", { session_id: "m:cs-demo" })).structuredContent;
+  expect(wait).toMatchObject({ state: "ended", can_resume: true, end_reason: null });
+  expect(wait.next).toContain("resume_session {archive_id: 4}");
+});
+
+test("a launch prompt for a session whose setup fails is reported with the reason, never typed", async () => {
+  const { deps, sent } = harness({ listSessions: async () => [], endInfo: () => ({ archiveId: null, canResume: false, endReason: SETUP_REASON }) });
+  const r = (await call(deps, "launch_session", { name: "pr-review", repo: "example-owner/private-repo", prompt: "review" })).structuredContent;
+  expect(r).toMatchObject({ launched: true, prompt_sent: false, end_reason: SETUP_REASON, can_resume: false });
+  expect(r.prompt_queued).toBeUndefined();
+  await settleQueuedPrompts();
+  expect(sent).toEqual([]);
+});
+
+test("a queued launch prompt is dropped quietly when the session ends during setup", async () => {
+  let clock = 0;
+  const { deps, sent } = harness({
+    // Still preparing when launch_session gives up waiting, then gone: the clone failed.
+    listSessions: async () => clock < 70_000 ? [session({ status: "starting" })] : [],
+    endInfo: () => clock < 70_000 ? null : { archiveId: 3, canResume: false, endReason: SETUP_REASON },
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+  });
+  expect((await call(deps, "launch_session", { name: "demo", repo: "example-owner/private-repo", prompt: "review" })).structuredContent.prompt_queued).toBe(true);
+  await settleQueuedPrompts();
+  expect(sent).toEqual([]);
+});
+
 test("launch_session refuses an unknown agent and a missing target", async () => {
   const { deps } = harness();
   expect((await call(deps, "launch_session", { name: "x", agent: "gpt", project_id: 1 })).isError).toBe(true);

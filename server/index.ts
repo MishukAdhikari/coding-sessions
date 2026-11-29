@@ -3,7 +3,7 @@ import { loadTokenKey } from "./secrets";
 import { resolvePublicFile, requestClientIp, allowsApiMutation, internalErrorResponse } from "./http-security";
 import { db, deleteMeta, getMeta, setMeta } from "./db";
 import * as auth from "./auth";
-import { listSessions, launchSession, launchWorkspaceSession, killSession, killAll, workspaceState, listRepos, sessionPrefix, rememberSessionPrefix, PREFIX_RE, listArchive, deleteArchived, clearArchive, resumeArchived, syncedStatus, prepareSynced, launchSynced, adoptSyncedHandoff, startHandoff, handoffJob, searchHandoffTranscript, managedSessionId, restartBlocker } from "./sessions";
+import { listSessions, launchSession, launchWorkspaceSession, killSession, killAll, workspaceState, listRepos, sessionPrefix, rememberSessionPrefix, PREFIX_RE, listArchive, deleteArchived, clearArchive, resumeArchived, syncedStatus, prepareSynced, launchSynced, adoptSyncedHandoff, startHandoff, handoffJob, searchHandoffTranscript, managedSessionId, restartBlocker, sessionEndInfo } from "./sessions";
 import { HANDOFF_UPLOAD_PATH, HandoffUploads, handleHandoffUpload } from "./handoff";
 import { isHandoffMode } from "./handoff-modes";
 import * as claudeAuth from "./claude-auth";
@@ -391,6 +391,7 @@ const mcpDeps: McpDeps = {
   },
   listSessions,
   listArchive,
+  endInfo: sessionEndInfo,
   hostStats,
   listProjects: () => db.query("SELECT id, path, label FROM projects ORDER BY label").all() as Array<{ id: number; path: string; label: string }>,
   listRepos,

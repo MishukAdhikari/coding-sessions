@@ -38,12 +38,12 @@ Scripts and agents on the server itself can call the same tools without a token 
 
 | Tool | What it does |
 | --- | --- |
-| `list_sessions` | Live Sessions with id, agent, `mode` (`terminal` or `acp`), state, folder, `prs` (PR links from the conversation, with GitHub state) and `pending_requests` (secrets/connectors it waits on), plus Host Pressure and `server.url` (which server answered, for an agent connected to several). Filters: `agent`, `state`, `query` (name or folder); `limit` (default 50, max 200) with `total` and `truncated`. `include_ended` adds the Archive (same filters and limit). |
-| `read_session` | The bottom of a Session's terminal as plain text (a Chat session's transcript, ending with a pending permission request and its options), its state, mode, PR links, pending requests and a `next` step. |
+| `list_sessions` | Live Sessions with id, agent, `mode` (`terminal` or `acp`), state, folder, `prs` (PR links from the conversation, with GitHub state) and `pending_requests` (secrets/connectors it waits on), plus Host Pressure and `server.url` (which server answered, for an agent connected to several). Filters: `agent`, `state`, `query` (name or folder); `limit` (default 50, max 200) with `total` and `truncated`. `include_ended` adds the Archive (same filters and limit); each ended entry has `can_resume` and `end_reason` (why it ended before its agent started, such as a failed clone, else null). |
+| `read_session` | The bottom of a Session's terminal as plain text (a Chat session's transcript, ending with a pending permission request and its options), its state, mode, PR links, pending requests and a `next` step. For a Session that has ended: `state: "ended"`, `screen: null`, `can_resume`, `archive_id` and `end_reason`. |
 | `handoff_session` | Hand your own local Claude Code conversation to the server; see [Handoff](#handoff). |
 | `send_message` | Types a message and presses Enter. Multi-line text goes in as one bracketed paste. |
 | `press_keys` | Keys in order (`enter`, `escape`, `up`, `down`, `shift+tab`, `ctrl+c`, a digit…), for menus and questions. |
-| `wait_for_session` | Waits (≤ 90 s per call) until the agent stops working, asks, or the Session ends; returns the screen, a `reason` (`turn_finished`, `asking`, `ended`, `screen_settled`, `timeout`) and a `next` step. |
+| `wait_for_session` | Waits (≤ 90 s per call) until the agent stops working, asks, or the Session ends; returns the screen, a `reason` (`turn_finished`, `asking`, `ended`, `screen_settled`, `timeout`) and a `next` step. When it ended, also `can_resume`, `archive_id` and `end_reason`; `next` suggests `resume_session` only when `can_resume` is true. |
 | `list_projects` | Project allowlist (by id) and the agents this server runs. |
 | `add_project` | Register a project (Chat mode launches only into one) with no browser. `repo` (+ `name`, optional `branch`) clones into a new workspace with the app's own git and GitHub sign-in, as a repo launch does; `path` adds a folder that already exists under `~/workspaces`. Any other folder is refused: add it in the app's Projects. The app's own project checks apply. Returns the project id. |
 | `remove_project` | Remove a project from the list; its folder and files stay. |
@@ -92,7 +92,13 @@ when there is an obvious next call) and `structuredContent.error = {code, messag
 `code` is one of `invalid_argument`, `not_found`, `conflict`, `unavailable`, `failed`.
 `launch_session` checks the name (1-31 letters, numbers, `-`, `_`), that exactly one of
 `project_id` / `repo` is given and the project exists, and that `acp` is not combined
-with `repo`, before it launches anything. Tool names and parameters are unchanged from
+with `repo`, before it launches anything. For a `repo` launch it also checks that the app's
+own git and GitHub sign-in can read the repository (`git ls-remote`, up to 20 s; skipped when
+an allowlisted Project is a clone of it): a private repository the app's GitHub access does
+not include is refused with `not_found` and a `next` naming the fix, instead of a session that
+ends a few seconds later. A Session whose workspace setup still fails (the clone or copy
+inside its launch) is archived with `end_reason`: the last lines of its setup log, with
+credentials redacted. It has no conversation, so `can_resume` is false. Tool names and parameters are unchanged from
 earlier versions; new fields are additive.
 
 ### Handoff

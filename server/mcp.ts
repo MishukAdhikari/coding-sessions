@@ -6,7 +6,7 @@
  *
  * Dependencies come in as an object so tests drive the protocol without a server.
  */
-import type { ArchivedInfo, SessionInfo } from "./sessions";
+import type { ArchivedInfo, SessionEndInfo, SessionInfo } from "./sessions";
 import type { IoResult } from "./session-io";
 import { isCodexInputReady } from "./codex-startup";
 import { claudeStartupPrompt, type ClaudeStartupPrompt } from "./claude-startup";
@@ -54,7 +54,9 @@ export interface McpDeps {
   /** `asking: false` — the agent reports working/finished but cannot show that it waits on a question. */
   providers(): Array<{ id: SessionProvider; name: string; remoteControl: boolean; turnState: boolean; asking?: boolean }>;
   launch(opts: { name: string; provider: SessionProvider; projectId: number | null; repo: string | null; remoteControl: boolean; mode?: "terminal" | "acp" }):
-    Promise<{ ok: true; id: string } | { ok: false; error: string }>;
+    Promise<{ ok: true; id: string } | { ok: false; error: string; code?: string }>;
+  /** For a session that is not live: why it ended and whether it can be resumed; absent in older tests. */
+  endInfo?(id: string): SessionEndInfo | null;
   end(id: string, deleteWorkspace: boolean): Promise<{ ok: boolean; error?: string }>;
   resume(archiveId: number): Promise<{ ok: true } | { ok: false; error: string }>;
   readScreen(id: string, lines: number): Promise<IoResult<string>>;
@@ -171,8 +173,29 @@ function summarizeArchived(a: ArchivedInfo) {
     claude_url: a.claudeUrl,
     ended_at: new Date(a.endedAt).toISOString(),
     can_resume: a.canResume,
+    end_reason: a.endDetail ?? null,
   };
 }
+
+interface EndedFields { archive_id?: number; can_resume?: boolean; end_reason?: string | null }
+
+/** Why a session that is no longer live ended, for read_session and wait_for_session. */
+function endedFields(deps: McpDeps, id: string): EndedFields {
+  let info: SessionEndInfo | null = null;
+  try { info = deps.endInfo?.(id) ?? null; } catch {}
+  if (!info) return {};
+  return { ...(info.archiveId !== null ? { archive_id: info.archiveId } : {}), can_resume: info.canResume, end_reason: info.endReason };
+}
+
+/** The next step after an ended session: resume only what can be resumed. */
+function endedNext(f: EndedFields): string {
+  if (f.can_resume && f.archive_id !== undefined) return `resume_session {archive_id: ${f.archive_id}} if the work is not done.`;
+  if (f.end_reason) return "It ended before its agent started and cannot be resumed: fix what end_reason says, then launch_session again.";
+  if (f.can_resume === false) return "It cannot be resumed: launch_session again if the work is not done.";
+  return "resume_session (list_sessions include_ended) if the work is not done.";
+}
+
+const REPO_ACCESS_HINT = "Ask the operator to open GitHub access (gh) in the app's menu and include this repository (or sign in to GitHub there); list_repos shows what this server can clone. Then launch_session again.";
 
 /* ---------- tool definitions ---------- */
 
@@ -530,6 +553,7 @@ export async function waitForSession(deps: McpDeps, id: string, timeoutSec: numb
       return {
         session_id: id, state, reason, timed_out: !done, waited_sec: Math.round((deps.now() - started) / 1000),
         ...(startup ? { startup_prompt: startup } : {}), screen: screen?.ok ? screen.value : null,
+        ...(state === "ended" ? endedFields(deps, id) : {}),
       };
     }
     await deps.sleep(2000);
@@ -566,6 +590,8 @@ async function waitUntilReady(deps: McpDeps, id: string, timeoutMs = 60_000): Pr
   while (deps.now() < deadline) {
     const s = await findSession(deps, id);
     if (s?.status === "ended" || s?.phase === "failed") return false;
+    // Gone, and its setup log says it ended before the agent started: nothing will be ready.
+    if (!s && endedFields(deps, id).end_reason) return false;
     // A Chat (ACP) session is ready once its bridge has a session; there is no screen to settle.
     if (s?.mode === "acp") {
       if (s.status === "running") return true;
@@ -784,7 +810,11 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
     case "read_session": {
       const id = str(args.session_id);
       const s = await findSession(deps, id);
-      if (!s) return notFound(id);
+      if (!s || s.status === "ended") {
+        const ended = id ? endedFields(deps, id) : {};
+        if (!("can_resume" in ended)) return s ? ok({ session_id: id, name: s.name, agent: s.provider, state: "ended", screen: null, error: s.errorMessage, next: endedNext(ended) }) : notFound(id);
+        return ok({ session_id: id, ...(s ? { name: s.name, agent: s.provider } : {}), state: "ended", screen: null, ...ended, next: endedNext(ended) });
+      }
       const screen = await deps.readScreen(id, int(args.lines, 80, 5, 400));
       if (!screen.ok) return fail(screen.error);
       const startup = startupPromptOf(s, screen.value);
@@ -794,7 +824,7 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
       const next = startup ? startup.how
         : state === "asking"
         ? (acp ? "send_message with one of the permission options above (its name or id)." : "press_keys for a menu, or send_message to answer.")
-        : state === "waiting" ? "send_message with the next instruction." : state === "ended" ? "resume_session (list_sessions include_ended)." : "wait_for_session";
+        : state === "waiting" ? "send_message with the next instruction." : "wait_for_session";
       return ok({
         session_id: id, name: s.name, agent: s.provider, mode: acp ? "acp" : "terminal", state,
         ...(startup ? { startup_prompt: startup } : {}), screen: screen.value,
@@ -830,7 +860,7 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
       const result = await waitForSession(deps, id, int(args.timeout_seconds, 50, 5, 90), int(args.lines, 60, 5, 400));
       const next = result.reason === "timeout" ? "wait_for_session again"
         : result.reason === "asking" ? "read_session, then answer with press_keys or send_message"
-        : result.reason === "ended" ? "resume_session (list_sessions include_ended) if the work is not done"
+        : result.reason === "ended" ? endedNext(result)
         : "read_session or send_message";
       return ok({ ...result, next });
     }
@@ -875,15 +905,21 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
       if (mode !== "terminal" && mode !== "acp") return fail('mode must be "terminal" or "acp".', "invalid_argument");
       if (mode === "acp" && repo) return fail("Chat (acp) mode works for project launches only.", "invalid_argument", "Use project_id, or mode terminal with repo.");
       const r = await deps.launch({ name, provider, projectId: repo ? null : projectId, repo, remoteControl: args.remote_control !== false, mode });
-      if (!r.ok) return /already running|already owns/i.test(r.error)
+      if (!r.ok) return r.code === "repo_unreadable" ? fail(r.error, "not_found", REPO_ACCESS_HINT)
+        : /already running|already owns/i.test(r.error)
         ? fail(r.error, "conflict", "Pick another name, or send_message to the running session (list_sessions).")
         : fail(r.error);
       const prompt = str(args.prompt);
       if (!prompt.trim()) return ok({ session_id: r.id, launched: true, next: "send_message" });
       if (!(await waitUntilReady(deps, r.id))) {
         const s = await findSession(deps, r.id);
-        if (s?.status === "ended" || s?.phase === "failed") {
-          return ok({ session_id: r.id, launched: true, prompt_sent: false, note: "The session ended or failed before the agent was ready; read_session for details." });
+        if (!s || s.status === "ended" || s.phase === "failed") {
+          const ended = endedFields(deps, r.id);
+          if (s || ended.end_reason) {
+            return ok({ session_id: r.id, launched: true, prompt_sent: false, ...ended,
+              note: ended.end_reason ? "The session ended before its agent started; end_reason says why. The prompt was not sent." : "The session ended or failed before the agent was ready; read_session for details.",
+              ...(ended.end_reason ? { next: endedNext(ended) } : {}) });
+          }
         }
         queuePrompt(deps, r.id, prompt);
         return ok({ session_id: r.id, launched: true, prompt_sent: false, prompt_queued: true,
