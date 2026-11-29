@@ -49,3 +49,10 @@ test("the control socket is off unless CS_SOCKET or CS_SOCKET_PATH turns it on",
   expect(() => readConfig({ CS_SOCKET_PATH: `/${"a".repeat(120)}.sock` })).toThrow("too long");
   expect(() => readConfig({ CS_DATA_DIR: `/${"d".repeat(120)}`, CS_SOCKET: "1" })).toThrow("too long");
 });
+
+test("preparing the default repository as a project is on unless CS_PREPARE_DEFAULT_REPO is 0", () => {
+  expect(readConfig({}).prepareDefaultRepo).toBe(true);
+  expect(readConfig({ CS_PREPARE_DEFAULT_REPO: "1" }).prepareDefaultRepo).toBe(true);
+  expect(readConfig({ CS_PREPARE_DEFAULT_REPO: "0" }).prepareDefaultRepo).toBe(false);
+  expect(() => readConfig({ CS_PREPARE_DEFAULT_REPO: "off" })).toThrow("CS_PREPARE_DEFAULT_REPO");
+});

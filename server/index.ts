@@ -3,7 +3,7 @@ import { loadTokenKey } from "./secrets";
 import { resolvePublicFile, requestClientIp, allowsApiMutation, internalErrorResponse } from "./http-security";
 import { db, deleteMeta, getMeta, setMeta } from "./db";
 import * as auth from "./auth";
-import { listSessions, launchSession, launchWorkspaceSession, killSession, killAll, workspaceState, listRepos, sessionPrefix, rememberSessionPrefix, PREFIX_RE, listArchive, deleteArchived, clearArchive, resumeArchived, syncedStatus, prepareSynced, launchSynced, adoptSyncedHandoff, startHandoff, handoffJob, searchHandoffTranscript, managedSessionId, restartBlocker, sessionEndInfo } from "./sessions";
+import { listSessions, launchSession, launchWorkspaceSession, killSession, killAll, workspaceState, listRepos, sessionPrefix, rememberSessionPrefix, PREFIX_RE, listArchive, deleteArchived, clearArchive, resumeArchived, syncedStatus, prepareSynced, projectCloneOf, launchSynced, adoptSyncedHandoff, startHandoff, handoffJob, searchHandoffTranscript, managedSessionId, restartBlocker, sessionEndInfo } from "./sessions";
 import { HANDOFF_UPLOAD_PATH, HandoffUploads, handleHandoffUpload } from "./handoff";
 import { isHandoffMode } from "./handoff-modes";
 import * as claudeAuth from "./claude-auth";
@@ -18,7 +18,9 @@ import { APP_CAPABILITIES, PROVIDER_CAPABILITIES, BUILTIN_SESSION_PROVIDERS, com
 import { cookieValue, hasBrowserSession } from "./browser-session";
 import { handleCodexAuthRoute } from "./codex-auth-route";
 import { handleGithubAuthRoute } from "./github-auth-route";
-import { githubStatus, saveGithubToken, removeGithubAuth } from "./github-auth";
+import { githubStatus, saveGithubToken, removeGithubAuth, runGh } from "./github-auth";
+import { createGithubAccess, type GithubAccessReport } from "./github-access";
+import { createDefaultRepoProject } from "./default-repo-project";
 import { validateProjectPath } from "./project-path";
 import { hostStats } from "./host-stats";
 import { clearCommandToken, createCommand, deleteCommand, findCommand, listCommands, listPresets, setCommandToken } from "./commands";
@@ -27,7 +29,8 @@ import { clearCommandCodeToken, hasCommandCodeToken, preflightCommandCode, setCo
 import { fetchBranches, fetchPull, parsePullRef, parseRepoRef } from "./repo-refs";
 import * as oauth from "./oauth";
 import { handleOAuthRoute, mcpUnauthorized } from "./oauth-route";
-import { handleMcpPost, type McpDeps } from "./mcp";
+import { handleMcpPost, type McpDeps, type SetupSnapshot } from "./mcp";
+import type { ProjectToolDeps } from "./project-tools";
 import { handleCommunicatorRequest } from "./communicator-mcp";
 import { communicator, connectors } from "./communicator-runtime";
 import { handleConnectorRequest } from "./connector-mcp";
@@ -58,7 +61,7 @@ import { INSTALLABLE_AGENTS, createAgentInstaller } from "./agent-installs";
 import { handleCliUpdatesRoute } from "./cli-updates-route";
 import { appUpdatePaths, createAppUpdates } from "./app-updates";
 import { handleAppUpdatesRoute } from "./app-updates-route";
-import { serverSettings } from "./server-settings-instance";
+import { onServerSettingChange, serverSettings } from "./server-settings-instance";
 import { handleServerSettingsRoute } from "./server-settings-route";
 import { createStepUpGrants } from "./step-up";
 import { createCliLogins, handleCliLoginRoute } from "./cli-login";
@@ -99,6 +102,85 @@ const agentInstaller = createAgentInstaller({
   },
 });
 
+/* ----- GitHub access to the configured repositories, and the default repository as a project ----- */
+
+const projectToolDeps: ProjectToolDeps = {
+  workspacesDir: join(homedir(), "workspaces"),
+  prepare: prepareSynced,
+  async status(name) {
+    const r = await syncedStatus(name);
+    return r.ok ? { ok: true, state: r.status.state } : r;
+  },
+  list: () => db.query("SELECT id, path, label FROM projects ORDER BY label").all() as Array<{ id: number; path: string; label: string }>,
+  insert: (path, label) => { db.query("INSERT OR IGNORE INTO projects (path, label) VALUES (?, ?)").run(path, label); },
+  remove: (id) => db.query("DELETE FROM projects WHERE id = ?").run(id).changes > 0,
+};
+const githubAccess = createGithubAccess({
+  run: (args, timeoutMs) => runGh(args, undefined, timeoutMs),
+  config: () => ({ defaultRepo: serverSettings.get("defaultRepo"), owners: serverSettings.owners() }),
+});
+onServerSettingChange((name) => { if (name === "defaultRepo" || name === "githubOwners") githubAccess.invalidate(); });
+const defaultRepoProject = createDefaultRepoProject({
+  enabled: () => config.prepareDefaultRepo,
+  defaultRepo: () => serverSettings.get("defaultRepo"),
+  projects: projectToolDeps,
+  findProject: projectCloneOf,
+});
+
+const accessProblems = (report: GithubAccessReport) => report.problems.map(({ kind, target, reason }) => ({ kind, target, reason }));
+
+/** The access report when gh is signed in and something is configured, awaited (startup only). */
+async function githubAccessReport() {
+  const status = await githubStatus().catch(() => null);
+  if (!status?.authenticated) return null;
+  return githubAccess.report().catch(() => null);
+}
+
+/** server_status: from the cache only; a missing or stale report is refreshed in the background. */
+async function githubSnapshot(): Promise<{ github?: SetupSnapshot["github"] }> {
+  const status = await githubStatus().catch(() => null);
+  const { report, checking } = status?.authenticated ? githubAccess.peek() : { report: null, checking: false };
+  const prepared = defaultRepoProject.state();
+  const showPrepared = prepared.state === "preparing" || prepared.state === "ready" || prepared.state === "failed";
+  if (!report?.configured && !checking && !showPrepared) return {};
+  return { github: {
+    problems: report ? accessProblems(report) : [],
+    warning: report?.warning ?? null,
+    ...(checking ? { access_checking: true } : {}),
+    ...(showPrepared ? { default_repo_project: prepared } : {}),
+  } };
+}
+
+/** The whole token save answers within this, check included; a slower check goes on in the background. */
+const SAVE_BUDGET_MS = 10_000;
+
+/** Save the token, then check it can read the configured repositories; a problem warns, it never blocks the save. */
+async function saveGithubTokenChecked(token: string) {
+  const started = Date.now();
+  const saved = await saveGithubToken(token);
+  if (!saved.ok) return saved;
+  githubAccess.invalidate();
+  const check = githubAccess.report(true).catch(() => null);
+  void check.then((report) => defaultRepoProject.run(report)).catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), Math.max(1_000, SAVE_BUDGET_MS - (Date.now() - started))); });
+  const report = await Promise.race([check, late]).finally(() => clearTimeout(timer));
+  if (report === "late") return { ...saved, access_checking: true };
+  return { ...saved, ...(report?.warning ? { access_warning: report.warning, access_problems: accessProblems(report) } : {}) };
+}
+
+/** Never waits on GitHub for the access check: the cached answer, or access_checking while one runs. */
+async function githubStatusChecked() {
+  const status = await githubStatus();
+  if (!status.authenticated) return status;
+  const { report, checking } = githubAccess.peek();
+  return {
+    ...status,
+    ...(checking ? { access_checking: true } : {}),
+    ...(report?.warning ? { access_warning: report.warning, access_problems: accessProblems(report) } : {}),
+  };
+}
+
 /** server_status, setup_agents, doctor and trust_workspaces over MCP (server/server-setup.ts). */
 const setupDeps: McpDeps["setup"] = {
   async snapshot() {
@@ -127,6 +209,7 @@ const setupDeps: McpDeps["setup"] = {
       claude_onboarding: agentBin("claude") ? claudeOnboardingDone() : null,
       browser: playwrightChromium(),
       host: hostStats(),
+      ...await githubSnapshot(),
     };
   },
   install: (agents) => agentInstaller.start(agents),
@@ -359,17 +442,7 @@ const handoffRouteDeps = {
 const mcpDeps: McpDeps = {
   origin: auth.ORIGIN,
   setup: setupDeps,
-  projects: {
-    workspacesDir: join(homedir(), "workspaces"),
-    prepare: prepareSynced,
-    async status(name) {
-      const r = await syncedStatus(name);
-      return r.ok ? { ok: true, state: r.status.state } : r;
-    },
-    list: () => db.query("SELECT id, path, label FROM projects ORDER BY label").all() as Array<{ id: number; path: string; label: string }>,
-    insert: (path, label) => { db.query("INSERT OR IGNORE INTO projects (path, label) VALUES (?, ?)").run(path, label); },
-    remove: (id) => db.query("DELETE FROM projects WHERE id = ?").run(id).changes > 0,
-  },
+  projects: projectToolDeps,
   accounts: accountsWithReconnect,
   sessionExtras(sessions) {
     const waiting = secretRequests.pendingByScreen();
@@ -702,9 +775,9 @@ const server = Bun.serve<TermSocketData>({
       checkBrowserSession: auth.checkAuthSession,
       isAuthenticated: isAuthed,
       controller: {
-        status: githubStatus,
-        saveToken: saveGithubToken,
-        logout: removeGithubAuth,
+        status: githubStatusChecked,
+        saveToken: saveGithubTokenChecked,
+        logout: async () => { githubAccess.invalidate(); return removeGithubAuth(); },
       },
     });
     if (githubAuthResponse) return githubAuthResponse;
@@ -1229,6 +1302,11 @@ if (config.socketPath) {
 }
 
 console.log(`coding-sessions listening on http://${config.listenHost.includes(":") ? `[${config.listenHost}]` : config.listenHost}:${server.port} (rpID: ${auth.RP_ID})`);
+
+// GitHub access already working at startup: prepare the default repository as a project; never awaited.
+if (config.prepareDefaultRepo && serverSettings.get("defaultRepo")) {
+  void githubAccessReport().then((report) => defaultRepoProject.run(report)).catch(() => {});
+}
 
 // After the listener is up, so resumed agents can reach the communicator; never awaited.
 if (config.resumeAfterBoot) {
