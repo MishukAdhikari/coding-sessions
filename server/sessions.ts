@@ -13,7 +13,7 @@ import { displayInitialFor, rememberPrefix } from "./display-initial";
 import { queueChatDeletion } from "./claude-chat";
 import { readlinkSync, readdirSync, statSync, openSync, readSync, closeSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { lastTurnState, type TurnState } from "./turn-state";
 import { DEFAULT_SESSION_PROVIDER, capabilitiesFor, commandSlug, isCommandProvider, parseSessionProvider, type CommandProvider, type SessionProvider } from "./session-provider";
@@ -40,7 +40,7 @@ import {
 import type { Database } from "bun:sqlite";
 import * as mux from "./mux";
 import { onServerSettingChange, serverSettings } from "./server-settings-instance";
-import { isInsideWorkspace, unsharedAgentStatePaths } from "./workspace-cleanup";
+import { isInsideWorkspace, isOurWorktree, parseLinkedWorktrees, unsharedAgentStatePaths, worktreeBlocker, type LinkedWorktree } from "./workspace-cleanup";
 import { checkRepoAccess, readSetupFailure, setupStep } from "./workspace-setup";
 import { sessionActivity, type SessionActivity } from "./session-activity";
 import { acpCommand, defaultAcpResolveDeps } from "./acp/agents";
@@ -1514,7 +1514,7 @@ export async function launchWorkspaceSession(name: string, repoInput: string, re
     if (unreadable) return { ok: false, error: unreadable, code: REPO_UNREADABLE };
   }
   const prep = base
-    ? `rsync -a --delete --exclude=/.git/worktrees ${shellQuote(base.path + "/")} ${shellQuote(ws + "/")} && cd ${shellQuote(ws)} && rm -rf .git/worktrees && ` +
+    ? `rsync -a --delete --exclude=/.git/worktrees --exclude=/.worktrees ${shellQuote(base.path + "/")} ${shellQuote(ws + "/")} && cd ${shellQuote(ws)} && rm -rf .git/worktrees && ` +
       `git fetch origin ${shellQuote(base.branch)} && git checkout -f -B ${shellQuote(base.branch)} 'origin/${base.branch}' && git reset --hard 'origin/${base.branch}'`
     : `rm -rf ${shellQuote(ws)} && git clone ${repo.branch ? `-b ${shellQuote(repo.branch)} ` : ""}${shellQuote(repo.url)} ${shellQuote(ws)} && cd ${shellQuote(ws)}` +
       (repo.branch ? "" : ` && { git checkout -f -B dev origin/dev 2>/dev/null || true ; }`);
@@ -1782,7 +1782,7 @@ export async function prepareSynced(rawName: string, repoInput: string, branchIn
   }
   const b = base?.branch ?? branch;
   const prep = base
-    ? `rsync -a --delete --exclude=/.git/worktrees ${shellQuote(base.path + "/")} ${shellQuote(ws + "/")} && cd ${shellQuote(ws)} && rm -rf .git/worktrees && ` +
+    ? `rsync -a --delete --exclude=/.git/worktrees --exclude=/.worktrees ${shellQuote(base.path + "/")} ${shellQuote(ws + "/")} && cd ${shellQuote(ws)} && rm -rf .git/worktrees && ` +
       (b ? `{ git fetch origin ${shellQuote(b)} && git checkout -f -B ${shellQuote(b)} 'origin/${b}' && git reset --hard 'origin/${b}' || echo 'branch not on origin yet; overlay will set state'; }` : "true")
     : `rm -rf ${shellQuote(ws)} && git clone ${branch ? `-b ${shellQuote(branch)} ` : ""}${shellQuote(repo.url)} ${shellQuote(ws)}`;
   const startedAt = Date.now();
@@ -1865,6 +1865,15 @@ export interface WorkspaceState {
   path: string | null;
   dirty: boolean;     // uncommitted changes
   unpushed: boolean;  // local commits missing from every remote
+  worktrees?: number; // linked git worktrees, which share this workspace's repo
+}
+
+/** Linked git worktrees of the repo at `path` (never the main one). A missing or non-git folder has none. */
+export async function linkedWorktrees(path: string): Promise<LinkedWorktree[]> {
+  try {
+    const r = await run(["git", "-C", path, "worktree", "list", "--porcelain"]);
+    return r.code === 0 ? parseLinkedWorktrees(r.out) : [];
+  } catch { return []; }
 }
 
 export async function workspaceState(id: string): Promise<WorkspaceState> {
@@ -1876,12 +1885,15 @@ export async function workspaceState(id: string): Promise<WorkspaceState> {
   if (!isWorkspacePath(path) || !existsSync(path!)) return none;
   const status = await run(["git", "-C", path!, "status", "--porcelain"]);
   const ahead = await run(["git", "-C", path!, "log", "--branches", "--not", "--remotes", "--oneline", "-1"]);
-  return {
-    workspace: true,
-    path,
-    dirty: status.out.trim().length > 0,
-    unpushed: ahead.out.trim().length > 0,
-  };
+  let dirty = status.out.trim().length > 0;
+  let unpushed = ahead.out.trim().length > 0;
+  const linked = (await linkedWorktrees(path!)).filter((wt) => !wt.prunable && isOurWorktree(wt.path, path!));
+  for (const wt of linked) {
+    if (!dirty && (await run(["git", "-C", wt.path, "status", "--porcelain"])).out.trim()) dirty = true;
+    // A detached HEAD is on no branch, so the branch check above misses its commits.
+    if (!unpushed && wt.detached && (await run(["git", "-C", wt.path, "log", "HEAD", "--not", "--remotes", "--oneline", "-1"])).out.trim()) unpushed = true;
+  }
+  return { workspace: true, path, dirty, unpushed, worktrees: linked.length };
 }
 
 let repoCache: { at: number; repos: string[] } | null = null;
@@ -2021,17 +2033,33 @@ async function stopProcessesIn(workspace: string): Promise<void> {
  */
 async function removeWorkspace(path: string | null, endingScreen: string | null = null): Promise<{ ok: boolean; error?: string }> {
   if (!path || !isWorkspacePath(path) || path.includes("..")) return { ok: true };
-  const live = new Set((await listScreens()).values());
-  const user = (db.query("SELECT name, screen FROM launches WHERE project_path = ?").all(path) as Array<{ name: string; screen: string }>)
-    .find((row) => row.screen !== endingScreen && live.has(row.screen));
+  const screens = new Set((await listScreens()).values());
+  const liveRows = (db.query("SELECT name, screen, project_path FROM launches").all() as Array<{ name: string; screen: string; project_path: string | null }>)
+    .filter((row) => row.screen !== endingScreen && screens.has(row.screen));
+  const user = liveRows.find((row) => isInsideWorkspace(path, row.project_path));
   if (user) return { ok: false, error: `“${user.name}” is still running in this folder — end it first.` };
+  // Sibling worktrees (`git worktree add ../x`) live outside the folder: take those inside WORKSPACES_DIR along.
+  const siblings = [...new Set((await linkedWorktrees(path)).filter((wt) => !wt.prunable && isOurWorktree(wt.path, path)).map((wt) => wt.path.replace(/\/+$/, "")))]
+    .filter((p) => isWorkspacePath(p) && !p.includes("..") && p !== path && !p.startsWith(path + "/"));
+  if (siblings.length) {
+    const users = {
+      live: liveRows,
+      archived: db.query("SELECT name, project_path FROM archive WHERE project_path IS NOT NULL").all() as Array<{ name: string; project_path: string | null }>,
+      projects: db.query("SELECT path, label FROM projects").all() as Array<{ path: string; label: string }>,
+    };
+    for (const wt of siblings) {
+      const blocked = worktreeBlocker(wt, users);
+      if (blocked) return { ok: false, error: blocked };
+    }
+  }
   await stopProcessesIn(path);
+  for (const wt of siblings) await stopProcessesIn(wt);
   // Before the folder goes: a neighbour that flattens to the same agent-state name keeps that state.
   const neighbours = [
     ...(db.query("SELECT DISTINCT project_path FROM launches WHERE project_path IS NOT NULL").all() as Array<{ project_path: string }>).map((row) => row.project_path),
     ...(() => { try { return readdirSync(WORKSPACES_DIR, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(WORKSPACES_DIR, e.name)); } catch { return []; } })(),
   ];
-  await run(["rm", "-rf", path, `${path}.setup.log`, ...unsharedAgentStatePaths(path, neighbours, homedir())]);
+  await run(["rm", "-rf", path, ...siblings, `${path}.setup.log`, ...unsharedAgentStatePaths(path, neighbours, homedir())]);
   return { ok: true };
 }
 
