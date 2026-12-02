@@ -15,6 +15,7 @@
     reloadCapabilities = async () => {},
     escapeHtml = (v) => String(v),
     openTerminal = async () => {},
+    openGithub = () => {},
   }) => {
     const authProviderInputs = () => [...document.querySelectorAll('input[name="auth-provider"]')];
     const selectedAuthProvider = () => authProviderInputs().find((input) => input.checked)?.value || null;
@@ -314,11 +315,30 @@
       $(id).hidden = !on;
       if (on) { $(`${id}-title`).textContent = title; $(`${id}-detail`).textContent = detail; }
     }
-    function setDoneButton(button, on, idleLabel, idleGhost = true) {
+    // primary false: Done stays, but as the quiet choice because another button leads on.
+    function setDoneButton(button, on, idleLabel, idleGhost = true, primary = true) {
       button.textContent = on ? "Done" : idleLabel;
-      button.classList.toggle("btn-primary", on);
-      button.classList.toggle("btn-ghost", !on && idleGhost);
+      button.classList.toggle("btn-primary", on && primary);
+      button.classList.toggle("btn-ghost", (!on || !primary) && idleGhost);
     }
+
+    /* After an agent is authorized, GitHub is the next thing a new server needs: offer it as the
+       primary step unless gh is missing or already signed in. Any failure to ask keeps plain Done. */
+    async function offerGithub(nextButton, doneButton, idleLabel, stillDone) {
+      let needed = false;
+      try {
+        const s = await api("/api/github-auth/status");
+        needed = s?.authenticated !== true && s?.installed !== false;
+      } catch { return; }
+      if (!needed || !stillDone()) return;
+      nextButton.hidden = false;
+      setDoneButton(doneButton, true, idleLabel, true, false);
+      nextButton.focus();
+    }
+    function hideGithubOffer(nextButton) { nextButton.hidden = true; }
+    // openSheet swaps the current sheet for GitHub's, so no close first.
+    $("btn-auth-next-github").addEventListener("click", () => openGithub());
+    $("btn-codex-auth-next-github").addEventListener("click", () => openGithub());
 
     function stopAuthPoll() {
       if (authPoll) { clearInterval(authPoll); authPoll = null; }
@@ -335,6 +355,8 @@
       $("auth-wait").hidden = on;
       setDoneButton($("btn-auth-cancel"), on, "Cancel");
       if (on) $("btn-auth-cancel").focus();
+      hideGithubOffer($("btn-auth-next-github"));
+      if (on) offerGithub($("btn-auth-next-github"), $("btn-auth-cancel"), "Cancel", () => authDone);
     }
 
     function finishAuth(message, { tail = "", restart = false } = {}) {
@@ -507,6 +529,8 @@
         "New Codex sessions can start now.");
       $("codex-auth-region").hidden = success;
       if (success) $("btn-codex-auth-close").focus();
+      hideGithubOffer($("btn-codex-auth-next-github"));
+      if (success) offerGithub($("btn-codex-auth-next-github"), $("btn-codex-auth-close"), "Close", () => lastCodexAuthPresentation === presentation);
       if (!active) stopCodexAuthPoll();
     }
 

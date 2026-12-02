@@ -19,6 +19,7 @@ import { cookieValue, hasBrowserSession } from "./browser-session";
 import { handleCodexAuthRoute } from "./codex-auth-route";
 import { handleGithubAuthRoute } from "./github-auth-route";
 import { githubStatus, saveGithubToken, removeGithubAuth, runGh } from "./github-auth";
+import { createGithubDeviceAuth } from "./github-device-auth";
 import { createGithubAccess, type GithubAccessReport } from "./github-access";
 import { createDefaultRepoProject } from "./default-repo-project";
 import { validateProjectPath } from "./project-path";
@@ -168,6 +169,16 @@ async function saveGithubTokenChecked(token: string) {
   if (report === "late") return { ...saved, access_checking: true };
   return { ...saved, ...(report?.warning ? { access_warning: report.warning, access_problems: accessProblems(report) } : {}) };
 }
+
+/** Device sign-in: once gh stores the login, check repository access the same way a saved token does. */
+const githubDeviceAuth = createGithubDeviceAuth({
+  setupGit: () => runGh(["auth", "setup-git", "--hostname", "github.com"]),
+  readAccount: async () => (await githubStatus()).account,
+  onAuthenticated: () => {
+    githubAccess.invalidate();
+    void githubAccess.report(true).then((report) => defaultRepoProject.run(report)).catch(() => {});
+  },
+});
 
 /** Never waits on GitHub for the access check: the cached answer, or access_checking while one runs. */
 async function githubStatusChecked() {
@@ -778,6 +789,9 @@ const server = Bun.serve<TermSocketData>({
         status: githubStatusChecked,
         saveToken: saveGithubTokenChecked,
         logout: async () => { githubAccess.invalidate(); return removeGithubAuth(); },
+        deviceStart: () => githubDeviceAuth.start(),
+        deviceStatus: () => githubDeviceAuth.status(),
+        deviceCancel: () => githubDeviceAuth.cancel(),
       },
     });
     if (githubAuthResponse) return githubAuthResponse;

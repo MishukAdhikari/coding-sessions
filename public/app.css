@@ -187,6 +187,11 @@ a.btn { display: block; text-align: center; text-decoration: none; }
 .device-code-wrap { margin-top: 16px; }
 .device-code-wrap .label { margin-top: 0; }
 .device-code { color: var(--action-primary); font: 600 24px/1.4 var(--font-data); letter-spacing: .05em; overflow-wrap: anywhere; }
+.github-steps { list-style: none; margin: 8px 0 16px; padding: 0; counter-reset: gh-step; display: grid; gap: 16px; }
+.github-step { counter-increment: gh-step; display: grid; gap: 8px; justify-items: start; padding-left: 36px; position: relative; }
+.github-step::before { content: counter(gh-step); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 50%; background: var(--surface-muted); color: var(--text-primary); font-size: 13px; font-weight: 600; display: grid; place-items: center; }
+.github-step-title { color: var(--text-primary); font-size: 15px; font-weight: 600; line-height: 1.4; }
+.github-step .btn-big { width: 100%; }
 .account-details { margin-top: 24px; }
 #agent-account-state { font-weight: 600; color: var(--text-primary); margin-bottom: 0; }
 .cli-update-details { display: grid; grid-template-columns: minmax(90px,1fr) minmax(0,2fr); gap: 0 20px; margin-block: 20px; font-size: 13px; }

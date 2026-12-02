@@ -18,7 +18,7 @@ export function isPlausibleGithubToken(token: string): boolean {
   return TOKEN_RE.test(token);
 }
 
-function ghBinary(): string | null {
+export function ghBinary(): string | null {
   const bin = Bun.which("gh", { PATH: process.env.PATH ?? "" })
     ?? [join(homedir(), ".local", "bin", "gh"), "/usr/bin/gh", "/usr/local/bin/gh"].find(existsSync);
   return bin && existsSync(bin) ? bin : null;

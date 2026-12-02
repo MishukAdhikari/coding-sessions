@@ -1,5 +1,5 @@
 /* Coding Sessions — service worker: network-first app shell, offline fallback */
-const CACHE = "xs-v99";
+const CACHE = "xs-v100";
 const ASSETS = [
   "/",
   "/app.css",
@@ -16,6 +16,7 @@ const ASSETS = [
   "/launch-mode.js",
   "/fonts/instrument-sans.ttf",
   "/command-palette.js",
+  "/github-auth.js",
   "/agent-auth.js",
   "/onboarding.js",
   "/app.js",

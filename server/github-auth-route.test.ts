@@ -32,6 +32,9 @@ function harness() {
         calls.push("logout");
         return { ok: true };
       },
+      async deviceStart() { calls.push("deviceStart"); return { state: "awaiting", userCode: "ABCD-1234", verificationUrl: "https://github.com/login/device" }; },
+      deviceStatus() { calls.push("deviceStatus"); return { state: "success", account: "someone" }; },
+      async deviceCancel() { calls.push("deviceCancel"); return { state: "cancelled" }; },
     },
   };
   return { calls, dependencies };
@@ -95,6 +98,33 @@ test("browser-authenticated requests reach status, token save, and logout", asyn
 
   // tokens are trimmed before they reach the controller; malformed bodies become ""
   expect(calls).toEqual(["status", ["saveToken", "good"], ["saveToken", "nope"], "logout"]);
+});
+
+test("device sign-in routes need a web session and map to the controller", async () => {
+  const { calls, dependencies } = harness();
+  const headers = { cookie: `${COOKIE_NAME}=${BROWSER_TOKEN}` };
+  for (const path of ["/api/github-auth/device/start", "/api/github-auth/device/status", "/api/github-auth/device/cancel"]) {
+    const method = path.endsWith("status") ? "GET" : "POST";
+    expect((await handleGithubAuthRoute(request(path, method), dependencies))!.status).toBe(401);
+    expect((await handleGithubAuthRoute(request(path, method, { authorization: `Bearer ${CLI_TOKEN}` }), dependencies))!.status).toBe(403);
+  }
+  expect(calls).toEqual([]);
+
+  const start = await handleGithubAuthRoute(request("/api/github-auth/device/start", "POST", headers), dependencies);
+  expect(start!.status).toBe(200);
+  expectPrivate(start!);
+  expect(await start!.json()).toEqual({ state: "awaiting", userCode: "ABCD-1234", verificationUrl: "https://github.com/login/device" });
+  const status = await handleGithubAuthRoute(request("/api/github-auth/device/status", "GET", headers), dependencies);
+  expect(await status!.json()).toEqual({ state: "success", account: "someone" });
+  const cancel = await handleGithubAuthRoute(request("/api/github-auth/device/cancel", "POST", headers), dependencies);
+  expect(await cancel!.json()).toEqual({ state: "cancelled" });
+  expect(calls).toEqual(["deviceStart", "deviceStatus", "deviceCancel"]);
+
+  // wrong methods are 404, never a start by GET
+  for (const wrong of [request("/api/github-auth/device/start", "GET", headers), request("/api/github-auth/device/status", "POST", headers)]) {
+    expect((await handleGithubAuthRoute(wrong, dependencies))!.status).toBe(404);
+  }
+  expect(calls).toHaveLength(3);
 });
 
 test("unsupported GitHub auth paths and methods return private 404 responses", async () => {

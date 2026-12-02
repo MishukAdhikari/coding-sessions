@@ -10,7 +10,10 @@ interface FakeElement {
   querySelectorAll(): never[]; focus(): void; removeAttribute(name: string): void; classes: Set<string>; classList: { toggle(name: string, on?: boolean): void };
 }
 
-function load(status: { state: string; message?: string; email?: string; queue?: Record<string, unknown> }, routes: Record<string, unknown> = {}) {
+function load(status: { state: string; message?: string; email?: string; queue?: Record<string, unknown> }, extraRoutes: Record<string, unknown> = {}) {
+  // GitHub is connected unless a test says otherwise: the sign-in sheets only offer "Next: connect GitHub" when it is not.
+  const routes: Record<string, unknown> = { "/api/github-auth/status": { installed: true, authenticated: true }, ...extraRoutes };
+  const opened: string[] = [];
   const elements = new Map<string, FakeElement>();
   const $ = (id: string) => {
     if (!elements.has(id)) elements.set(id, { hidden: false, disabled: false, value: "", textContent: "", handlers: {},
@@ -44,10 +47,11 @@ function load(status: { state: string; message?: string; email?: string; queue?:
     },
     openSheet() {}, closeSheet() {}, copyText() {}, showToast() {}, codexAuthSupported: () => true,
     commandCodeAuthSupported: () => true, capabilitiesResolved: () => true,
+    openGithub: () => opened.push("github"),
   });
   const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
   const poll = async () => { await timers.at(-1)!(); await settle(); };
-  return { $, posts, bodies, status, routes, settle, poll, focused: () => focused };
+  return { $, posts, bodies, opened, status, routes, settle, poll, focused: () => focused };
 }
 
 test("once a code is emailed, Submit code is the only primary action", async () => {
@@ -287,4 +291,61 @@ test("Codex success shows the finished block and a primary Done, and a retry res
   expect(t.$("codex-auth-region").hidden).toBe(false);
   expect(t.$("btn-codex-auth-close").textContent).toBe("Close");
   expect(t.$("btn-codex-auth-close").classes.has("btn-primary")).toBe(false);
+});
+
+test("after Claude authorization, an unconnected GitHub becomes the primary next step", async () => {
+  const t = load({ state: "idle" }, {
+    "/api/claude-auth/status": { running: true, authorized: false, url: "https://x.test", stage: "url" },
+    "/api/github-auth/status": { installed: true, authenticated: false },
+  });
+  t.$("sheet-auth").hidden = false;
+  const begin = t.$("btn-auth-restart").handlers.click!;
+  begin();
+  await t.settle();
+  expect(t.$("btn-auth-next-github").hidden).toBe(true);
+  t.routes["/api/claude-auth/status"] = { running: false, authorized: true };
+  await t.poll();
+  await t.settle();
+  expect(t.$("btn-auth-next-github").hidden).toBe(false);
+  expect(t.$("btn-auth-cancel").textContent).toBe("Done");
+  expect(t.$("btn-auth-cancel").classes.has("btn-primary")).toBe(false);
+  expect(t.$("btn-auth-cancel").classes.has("btn-ghost")).toBe(true);
+  expect(t.focused()).toBe("btn-auth-next-github");
+  t.$("btn-auth-next-github").handlers.click!();
+  expect(t.opened).toEqual(["github"]);
+  // Starting over hides the offer again.
+  t.routes["/api/claude-auth/status"] = { running: true, authorized: false, stage: "url", url: "https://x.test" };
+  begin();
+  await t.settle();
+  expect(t.$("btn-auth-next-github").hidden).toBe(true);
+});
+
+test("after Codex authorization the same offer appears, but not when gh is missing", async () => {
+  const t = load({ state: "idle" }, {
+    "/api/codex-auth/start": { state: "success" },
+    "/api/github-auth/status": { installed: true, authenticated: false },
+  });
+  t.$("sheet-codex-auth").hidden = false;
+  t.$("btn-codex-auth-retry").handlers.click!();
+  await t.settle();
+  expect(t.$("btn-codex-auth-next-github").hidden).toBe(false);
+  expect(t.$("btn-codex-auth-close").classes.has("btn-primary")).toBe(false);
+  t.$("btn-codex-auth-next-github").handlers.click!();
+  expect(t.opened).toEqual(["github"]);
+
+  t.routes["/api/github-auth/status"] = { installed: false, authenticated: false };
+  t.$("btn-codex-auth-retry").handlers.click!();
+  await t.settle();
+  expect(t.$("btn-codex-auth-next-github").hidden).toBe(true);
+  expect(t.$("btn-codex-auth-close").classes.has("btn-primary")).toBe(true);
+});
+
+test("connected GitHub leaves the Claude and Codex finished blocks as they were", async () => {
+  const t = load({ state: "idle" }, { "/api/codex-auth/start": { state: "success" } });
+  t.$("sheet-codex-auth").hidden = false;
+  t.$("btn-codex-auth-retry").handlers.click!();
+  await t.settle();
+  expect(t.$("btn-codex-auth-next-github").hidden).toBe(true);
+  expect(t.$("btn-codex-auth-close").classes.has("btn-primary")).toBe(true);
+  expect(t.focused()).toBe("btn-codex-auth-close");
 });
