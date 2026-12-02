@@ -7,6 +7,13 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+### Fixed
+- Deleting a session's workspace also removes git worktrees its agents created next to it
+  (`git worktree add ../name`), which used to be left behind as dead folders. A worktree still
+  in use by a live session blocks the delete. The delete warning now counts uncommitted changes
+  and detached-HEAD commits in those worktrees too. Agents are told to create worktrees inside
+  their workspace (`.worktrees/`).
+
 ## [0.27.0] - 2026-11-29
 
 ### Added
