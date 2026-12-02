@@ -306,6 +306,19 @@
     /* ---------- Claude re-auth ---------- */
 
     let authPoll = null;
+    let authDone = false;
+
+    // One finished-state treatment for the three sign-in sheets: check + title + detail, and the sheet's
+    // bottom button becomes a primary "Done". Off again restores its ordinary label and look.
+    function setDone(id, on, title = "", detail = "") {
+      $(id).hidden = !on;
+      if (on) { $(`${id}-title`).textContent = title; $(`${id}-detail`).textContent = detail; }
+    }
+    function setDoneButton(button, on, idleLabel, idleGhost = true) {
+      button.textContent = on ? "Done" : idleLabel;
+      button.classList.toggle("btn-primary", on);
+      button.classList.toggle("btn-ghost", !on && idleGhost);
+    }
 
     function stopAuthPoll() {
       if (authPoll) { clearInterval(authPoll); authPoll = null; }
@@ -314,6 +327,14 @@
     function showAuthTail(tail) {
       $("auth-tail").hidden = !tail;
       $("auth-tail").textContent = tail || "";
+    }
+
+    function setAuthDone(on) {
+      authDone = on;
+      setDone("auth-done", on, "Claude is signed in", "New sessions can start now.");
+      $("auth-wait").hidden = on;
+      setDoneButton($("btn-auth-cancel"), on, "Cancel");
+      if (on) $("btn-auth-cancel").focus();
     }
 
     function finishAuth(message, { tail = "", restart = false } = {}) {
@@ -331,7 +352,8 @@
       if ($("sheet-auth").hidden) { stopAuthPoll(); return; }
 
       if (status.authorized === true) {
-        finishAuth("✓ Claude is authorized on this server. Sessions will work now.");
+        finishAuth("");
+        setAuthDone(true);
         showToast("Claude authorized");
         return;
       }
@@ -367,6 +389,7 @@
 
     async function startClaudeAuthRun() {
       stopAuthPoll();
+      setAuthDone(false);
       $("auth-link").hidden = true;
       $("form-auth-code").hidden = true;
       $("auth-tail").hidden = true;
@@ -407,6 +430,7 @@
 
     $("btn-auth-cancel").addEventListener("click", async () => {
       stopAuthPoll();
+      if (authDone) { closeSheet(); return; } // nothing left to cancel
       await api("/api/claude-auth/cancel", { method: "POST" }).catch(() => {});
       closeSheet();
     });
@@ -477,7 +501,12 @@
       $("btn-codex-auth-cancel").hidden = !active;
       $("btn-codex-auth-retry").hidden = active || success;
       $("btn-codex-auth-close").hidden = active;
-      $("btn-codex-auth-close").textContent = success ? "Done" : "Close";
+      setDoneButton($("btn-codex-auth-close"), success, "Close");
+      setDone("codex-auth-done", success,
+        state === "already_authenticated" ? "Codex was already signed in" : "Codex is signed in",
+        "New Codex sessions can start now.");
+      $("codex-auth-region").hidden = success;
+      if (success) $("btn-codex-auth-close").focus();
       if (!active) stopCodexAuthPoll();
     }
 
@@ -554,6 +583,9 @@
     let browserPoll = null;
     let submittingCode = false;
     let signInStarted = false; // a sign-in began during this visit to the sheet
+    let browserSuccess = false; // the sheet is showing the finished state
+    let sawQueued = false; // chat deletions were waiting when this sign-in finished
+    let browserRetried = false; // the retry for this sign-in was sent; later polls see its effect
 
     function stopBrowserPoll() {
       if (browserPoll) { clearInterval(browserPoll); browserPoll = null; }
@@ -617,8 +649,11 @@
     function browserStep(step, message) {
       const start = $("btn-browser-start");
       const wait = $("browser-wait");
-      // After a success the button stays as "Sign in again": the login can expire later, or the
-      // account can change, and the sheet must always offer a way back in.
+      // After a success the button stays as a quiet "Sign in again" link: the login can expire later, or
+      // the account can change, and the sheet must always offer a way back in.
+      const done = step === "success";
+      const entering = done && !browserSuccess;
+      browserSuccess = done;
       start.hidden = step === "starting" || step === "code_sent" || step === "submitting" || step === "human_check";
       $("browser-live").hidden = step !== "human_check";
       if (step === "human_check") startLive(); else stopLive();
@@ -626,8 +661,14 @@
       start.textContent = step === "error" ? "Try again — email me a code"
         : step === "blocked" ? "Try again later"
         : step === "success" ? "Sign in again" : "Sign in — email me a code";
-      start.classList.toggle("btn-primary", step !== "success" && step !== "blocked");
-      start.classList.toggle("btn-ghost", step === "success" || step === "blocked");
+      start.classList.toggle("btn", !done);
+      start.classList.toggle("btn-big", !done);
+      start.classList.toggle("btn-link", done);
+      start.classList.toggle("btn-primary", !done && step !== "blocked");
+      start.classList.toggle("btn-ghost", step === "blocked");
+      setDone("browser-done", done, "Signed in to claude.ai", message ?? "");
+      setDoneButton($("btn-browser-cancel"), done, "Close");
+      if (entering) $("btn-browser-cancel").focus();
       $("form-browser-code").hidden = !(step === "code_sent" || step === "submitting");
       $("btn-browser-resend").hidden = step !== "code_sent";
       // While the server types the code into claude.ai and waits (~20s), show it is working.
@@ -637,8 +678,8 @@
       submit.classList.toggle("is-busy", busy);
       submit.textContent = busy ? "Signing in…" : "Submit code";
       $("input-browser-code").disabled = busy;
-      wait.hidden = step === "idle";
-      if (message !== undefined) wait.textContent = message;
+      wait.hidden = step === "idle" || done;
+      if (message !== undefined && !done) wait.textContent = message;
     }
 
     async function pollBrowser() {
@@ -646,8 +687,15 @@
       try { status = await api("/api/browser-auth/status"); } catch { return; }
       if ($("sheet-browser").hidden) { stopBrowserPoll(); return; }
       const queue = status.queue || {};
+      // An old success on disk; deletions have since found the login expired.
+      const staleSuccess = status.state === "success" && queue.authExpired && !signInStarted;
+      const finished = status.state === "success" && !staleSuccess;
+      const outstanding = (queue.pending || 0) + (queue.failed || 0);
       const queueEl = $("browser-queue");
-      if (queue.authExpired) {
+      // Once signed in, the stale warning and the email hint are noise; the finished block says it all.
+      if (finished) {
+        queueEl.hidden = true;
+      } else if (queue.authExpired) {
         queueEl.hidden = false;
         queueEl.textContent = "⚠️ The browser login expired — sign in again, then failed deletions retry automatically.";
       } else if (queue.pending || queue.failed) {
@@ -657,7 +705,7 @@
         queueEl.hidden = true;
       }
       const account = $("browser-account");
-      account.hidden = !status.email;
+      account.hidden = !status.email || finished;
       account.textContent = status.email ? `Codes are emailed to ${status.email}.` : "";
       if (status.state === "starting") browserStep("starting", "Opening claude.ai…");
       else if (status.state === "human_check") {
@@ -667,14 +715,28 @@
       else if (status.state === "code_sent") {
         // Keep "signing in…" while a submitted code is being checked; polling must not undo it.
         if (!submittingCode) browserStep("code_sent", status.message || "Code emailed — paste it below.");
-      } else if (status.state === "success" && queue.authExpired && !signInStarted) {
-        // An old success on disk; deletions have since found the login expired.
+      } else if (staleSuccess) {
         browserStep("idle");
-      } else if (status.state === "success") {
+      } else if (finished) {
         submittingCode = false;
-        browserStep("success", "✓ Signed in. Chat deletions will work.");
-        if (queue.failed) api("/api/chat-queue/retry", { method: "POST" }).catch(() => {});
-        stopBrowserPoll();
+        if (!browserSuccess) {
+          sawQueued = false;
+          browserRetried = false;
+          if (queue.failed) api("/api/chat-queue/retry", { method: "POST" }).catch(() => {});
+        }
+        if (outstanding) sawQueued = true;
+        // The first poll after sign-in still counts the failed rows the retry is about to requeue;
+        // after that only pending ones are in flight, and failures left over will not clear by waiting.
+        const working = browserRetried ? (queue.pending || 0) : outstanding;
+        const leftFailed = browserRetried ? (queue.failed || 0) : 0;
+        browserRetried = true;
+        browserStep("success", working
+          ? `Retrying ${working} chat deletion${working === 1 ? "" : "s"}…`
+          : leftFailed ? `${leftFailed} chat deletion${leftFailed === 1 ? "" : "s"} couldn't be deleted.`
+          : sawQueued ? "All waiting chat deletions are done."
+          : "Chats you choose to delete when ending a session will be removed from Claude.");
+        // Keep watching while the retried deletions drain, so the sheet can say when they're done.
+        if (!working) stopBrowserPoll();
       } else if (status.state === "error") {
         submittingCode = false;
         browserStep("error", `Failed: ${status.message || "unknown error"}`);
@@ -689,6 +751,8 @@
     $("btn-browser-auth").addEventListener("click", () => {
       submittingCode = false;
       signInStarted = false;
+      sawQueued = false;
+      browserRetried = false;
       browserStep("idle");
       $("input-browser-code").value = "";
       openSheet("sheet-browser");
