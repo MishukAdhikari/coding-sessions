@@ -29,6 +29,7 @@
   let capabilitiesResolved = false;
   let agentAuth = null;
   let onboarding = null; // first-run setup steps (onboarding.js)
+  let githubAuth = null; // GitHub access sheet (github-auth.js)
   let cliUpdatePoll = null;
 
   const LEGACY_CLAUDE_CAPABILITIES = {
@@ -796,6 +797,7 @@
     $("app").inert = false;
     if (closedCodexAuth) agentAuth?.dismissCodexAuth();
     if (el.id === "sheet-agent-auth") agentAuth?.dismissAccounts();
+    if (el.id === "sheet-github") githubAuth?.dismiss();
     if (!keepHistory) onboarding?.sheetClosed(el.id);
     $("scrim").classList.remove("show");
     el.classList.remove("show");
@@ -2046,6 +2048,7 @@
     reloadCapabilities: loadCapabilities,
     escapeHtml,
     openTerminal: (body, label) => openWebTerminal(body, label),
+    openGithub: () => $("btn-github-auth").click(),
   });
 
   onboarding = window.createOnboarding({
@@ -2335,72 +2338,8 @@
 
   /* ---------- GitHub access (gh) ---------- */
 
-  let githubRecheck = null;
-  async function loadGithubStatus({ recheck = true } = {}) {
-    clearTimeout(githubRecheck);
-    const el = $("github-status");
-    try {
-      const s = await api("/api/github-auth/status");
-      if (!s.installed) el.textContent = "The GitHub CLI (gh) is not installed on the server — ask for it to be installed first.";
-      else if (s.authenticated) el.textContent = `Connected as ${s.account ?? "unknown account"}.`;
-      else el.textContent = "Not connected. Paste a token below.";
-      $("btn-github-logout").hidden = !s.authenticated;
-      showGithubAccessWarning(s.authenticated ? s.access_warning : null);
-      if (s.authenticated && s.access_checking && !s.access_warning) {
-        // The server checks which configured repositories the token can read in the background: ask once more shortly.
-        el.textContent += " Checking access to the configured repositories…";
-        if (recheck) githubRecheck = setTimeout(() => loadGithubStatus({ recheck: false }), 4000);
-      }
-    } catch (e) { el.textContent = e.message; }
-  }
-
-  /** The token is saved, but it cannot read the default repository or an owner: say which and why. */
-  function showGithubAccessWarning(text) {
-    const el = $("github-access-warning");
-    el.textContent = text || "";
-    el.hidden = !text;
-  }
-
-  $("btn-github-auth").addEventListener("click", () => {
-    $("input-github-token").value = "";
-    $("github-status").textContent = "Checking…";
-    $("btn-github-logout").hidden = true;
-    showGithubAccessWarning(null);
-    loadGithubStatus();
-    openSheet("sheet-github");
-  });
-
-  $("form-github-token").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const token = $("input-github-token").value.trim();
-    if (!token) return;
-    $("github-status").textContent = "Checking the token with GitHub…";
-    try {
-      const r = await api("/api/github-auth/token", { method: "POST", body: JSON.stringify({ token }) });
-      $("input-github-token").value = "";
-      if (r.access_warning) {
-        // Saved, but some configured repositories are out of reach: keep the sheet open on the warning.
-        showToast(r.account ? `GitHub connected as ${r.account}, with a warning` : "GitHub token saved, with a warning");
-        loadGithubStatus();
-        showGithubAccessWarning(r.access_warning);
-        return;
-      }
-      showToast(r.account ? `GitHub connected as ${r.account}` : "GitHub token saved");
-      if (onboarding?.isActive()) { closeSheet(); return; } // back to the setup steps
-      loadGithubStatus();
-    } catch (e) {
-      showToast(e.message);
-      loadGithubStatus();
-    }
-  });
-
-  $("btn-github-logout").addEventListener("click", async () => {
-    try {
-      await api("/api/github-auth/logout", { method: "POST" });
-      showToast("GitHub access removed");
-      loadGithubStatus();
-    } catch (e) { showToast(e.message); }
-  });
+  githubAuth = window.createGithubAuth({ $, api, openSheet, closeSheet, copyText, showToast });
+  $("btn-github-auth").addEventListener("click", () => githubAuth.open());
 
   async function loadMcpConnections({ quiet = false } = {}) {
     const wrap = $("mcp-connection-list");

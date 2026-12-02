@@ -7,6 +7,16 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+### Added
+- GitHub access now starts with **Sign in with GitHub**, the same device flow as `gh auth login`:
+  the sheet shows a one-time code and a link to github.com/login/device, waits while you approve
+  (from this device or any other), and finishes with a "GitHub is connected" block. The sign-in
+  runs `gh auth login --web` on the server and expires after 15 minutes; closing the sheet keeps it
+  running, and reopening shows the code again. Pasting a token is still there under **Use a token
+  instead**, and now says it is running `gh auth login --with-token` while it saves.
+- After Claude or Codex is authorized, the finished screen offers **Next: connect GitHub** when
+  GitHub is not connected yet.
+
 ### Fixed
 - Deleting a session's workspace also removes git worktrees its agents created next to it
   (`git worktree add ../name`), which used to be left behind as dead folders. A worktree still

@@ -4,6 +4,10 @@ export interface GithubAuthRouteController {
   status(): Promise<unknown>;
   saveToken(token: string): Promise<{ ok: boolean; error?: string; account?: string | null }>;
   logout(): Promise<{ ok: boolean; error?: string }>;
+  /** Device sign-in (gh auth login --web): the status shape is {state, userCode?, verificationUrl?, account?, error?}. */
+  deviceStart(): Promise<unknown>;
+  deviceStatus(): Promise<unknown> | unknown;
+  deviceCancel(): Promise<unknown>;
 }
 
 export interface GithubAuthRouteDependencies {
@@ -50,6 +54,15 @@ export async function handleGithubAuthRoute(
     const token = typeof (body as { token?: unknown }).token === "string" ? (body as { token: string }).token.trim() : "";
     const result = await dependencies.controller.saveToken(token);
     return privateJson(result, result.ok ? 200 : 400);
+  }
+  if (path === "/api/github-auth/device/start" && request.method === "POST") {
+    return privateJson(await dependencies.controller.deviceStart());
+  }
+  if (path === "/api/github-auth/device/status" && request.method === "GET") {
+    return privateJson(await dependencies.controller.deviceStatus());
+  }
+  if (path === "/api/github-auth/device/cancel" && request.method === "POST") {
+    return privateJson(await dependencies.controller.deviceCancel());
   }
   if (path === "/api/github-auth/logout" && request.method === "POST") {
     const result = await dependencies.controller.logout();

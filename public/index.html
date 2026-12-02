@@ -549,6 +549,7 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
   </form>
   <pre id="auth-tail" class="auth-tail" hidden></pre>
   <button id="btn-auth-restart" class="btn btn-primary btn-big" hidden>Start over</button>
+  <button id="btn-auth-next-github" class="btn btn-primary btn-big" type="button" hidden>Next: connect GitHub</button>
   <button id="btn-auth-cancel" class="btn btn-ghost btn-big">Cancel</button>
 </div>
 
@@ -570,6 +571,7 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
   <a id="codex-auth-link" class="btn btn-primary btn-big" target="_blank" rel="noopener" hidden>Open verification page</a>
   <button id="btn-codex-auth-copy" class="btn btn-ghost btn-big" hidden>Copy device code</button>
   <button id="btn-codex-auth-retry" class="btn btn-primary btn-big" hidden>Retry</button>
+  <button id="btn-codex-auth-next-github" class="btn btn-primary btn-big" type="button" hidden>Next: connect GitHub</button>
   <button id="btn-codex-auth-cancel" class="btn btn-ghost btn-big">Cancel</button>
   <button id="btn-codex-auth-close" class="btn btn-ghost btn-big" hidden>Done</button>
 </div>
@@ -577,17 +579,49 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
 <div id="sheet-github" class="sheet" data-settings="btn-github-auth" data-search="gh github token personal access token pat repository login" role="dialog" aria-modal="true" aria-labelledby="sheet-github-heading" tabindex="-1" hidden>
   <div class="grab"></div><button class="sheet-close" type="button" data-close aria-label="Close dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
   <h2 class="sheet-title" id="sheet-github-heading">GitHub access</h2>
-  <p class="sheet-body">Paste a personal access token so sessions can use <code>gh</code> and push over https. The token is stored by the GitHub CLI on the server — never in this app.</p>
+  <p class="sheet-body">Connect GitHub so sessions can clone, push and open pull requests. Your sign-in is stored by the GitHub CLI (<code>gh</code>) on the server — never in this app.</p>
   <p id="github-status" class="hint">Checking…</p>
   <p id="github-access-warning" class="hint hint-warning" role="alert" hidden></p>
-  <form id="form-github-token">
+  <div id="github-done" class="auth-done" role="status" aria-live="polite" hidden>
+    <svg class="sr-done-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>
+    <div><p id="github-done-title" class="auth-done-title"></p><p id="github-done-detail" class="auth-done-detail"></p></div>
+  </div>
+  <div id="github-choice">
+    <button id="btn-github-device" class="btn btn-primary btn-big" type="button">Sign in with GitHub</button>
+    <p class="hint">You get a short code, enter it on github.com, and you're connected. Works from your phone.</p>
+    <button id="btn-github-use-token" class="btn btn-link" type="button">Use a token instead</button>
+  </div>
+  <div id="github-steps" hidden>
+    <ol class="github-steps" role="status" aria-live="polite">
+      <li class="github-step">
+        <span class="github-step-title">Copy this code</span>
+        <output id="github-device-code" class="device-code"></output>
+        <button id="btn-github-copy" class="btn btn-ghost" type="button">Copy code</button>
+      </li>
+      <li class="github-step">
+        <span class="github-step-title">Open <b>github.com/login/device</b> and paste it</span>
+        <a id="github-device-link" class="btn btn-primary btn-big" target="_blank" rel="noopener" hidden>Open github.com/login/device</a>
+      </li>
+      <li class="github-step">
+        <span id="github-device-wait" class="github-step-title">Waiting for you to approve on GitHub…</span>
+      </li>
+    </ol>
+    <button id="btn-github-cancel" class="btn btn-ghost btn-big" type="button">Cancel</button>
+  </div>
+  <div id="github-problem" hidden>
+    <p id="github-device-message" class="hint hint-warning" role="alert"></p>
+    <button id="btn-github-retry" class="btn btn-primary btn-big" type="button">Start again</button>
+    <button id="btn-github-problem-token" class="btn btn-link" type="button">Use a token instead</button>
+  </div>
+  <form id="form-github-token" hidden>
     <input id="input-github-token" class="field" type="password" placeholder="ghp_… or github_pat_…"
            autocomplete="off" autocapitalize="off" spellcheck="false" required>
     <p class="hint">Create one at github.com → Settings → Developer settings → Personal access tokens (scopes: repo, read:org, workflow).</p>
-    <button class="btn btn-primary btn-big" type="submit">Save token</button>
+    <button id="btn-github-save" class="btn btn-primary btn-big" type="submit">Save token</button>
+    <button id="btn-github-back-device" class="btn btn-link" type="button">Sign in with GitHub instead</button>
   </form>
   <button id="btn-github-logout" class="btn btn-danger btn-big" hidden>Remove GitHub access</button>
-  <button class="btn btn-ghost btn-big" data-close>Close</button>
+  <button id="btn-github-close" class="btn btn-ghost btn-big" data-close>Close</button>
 </div>
 
 <div id="sheet-browser" class="sheet" data-settings="btn-browser-auth" data-search="claude.ai browser login chrome" role="dialog" aria-modal="true" aria-labelledby="sheet-browser-heading" tabindex="-1" hidden>
@@ -977,7 +1011,8 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
 </div>
 
 <script src="/command-palette.js?v=1"></script>
-<script src="/agent-auth.js?v=14"></script>
+<script src="/github-auth.js?v=1"></script>
+<script src="/agent-auth.js?v=15"></script>
 <script src="/onboarding.js?v=1"></script>
 <script src="/session-search.js?v=1"></script>
 <script src="/session-status.js?v=3"></script>
