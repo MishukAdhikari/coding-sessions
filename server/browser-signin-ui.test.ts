@@ -7,15 +7,15 @@ interface FakeElement {
   getBoundingClientRect(): { left: number; top: number; width: number; height: number };
   handlers: Record<string, (event?: unknown) => unknown>;
   addEventListener(event: string, fn: (event?: unknown) => unknown): void;
-  querySelectorAll(): never[]; focus(): void; classes: Set<string>; classList: { toggle(name: string, on?: boolean): void };
+  querySelectorAll(): never[]; focus(): void; removeAttribute(name: string): void; classes: Set<string>; classList: { toggle(name: string, on?: boolean): void };
 }
 
-function load(status: { state: string; message?: string; email?: string; queue?: Record<string, unknown> }) {
+function load(status: { state: string; message?: string; email?: string; queue?: Record<string, unknown> }, routes: Record<string, unknown> = {}) {
   const elements = new Map<string, FakeElement>();
   const $ = (id: string) => {
     if (!elements.has(id)) elements.set(id, { hidden: false, disabled: false, value: "", textContent: "", handlers: {},
       addEventListener(event, fn) { this.handlers[event] = fn; },
-      querySelectorAll: () => [], focus() {}, classes: new Set<string>(), src: "",
+      querySelectorAll: () => [], removeAttribute() {}, focus() { focused = id; }, classes: new Set<string>(), src: "",
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
       classList: { toggle(name: string, on?: boolean) { const c = elements.get(id)!.classes; (on ?? !c.has(name)) ? c.add(name) : c.delete(name); } } });
     return elements.get(id)!;
@@ -23,6 +23,7 @@ function load(status: { state: string; message?: string; email?: string; queue?:
   $("sheet-browser").hidden = false;
   const posts: string[] = [];
   const bodies: Record<string, unknown>[] = [];
+  let focused = "";
   const window: { createAgentAuth?: (dependencies: unknown) => unknown } = {};
   const timers: Array<() => unknown> = [];
   runInNewContext(readFileSync(new URL("../public/agent-auth.js", import.meta.url), "utf8"), {
@@ -34,9 +35,11 @@ function load(status: { state: string; message?: string; email?: string; queue?:
     api: async (path: string, options?: { method: string }) => {
       if (options?.method === "POST") {
         posts.push(path);
+        if (path in routes) return routes[path];
         if (path === "/api/browser-auth/input") bodies.push(JSON.parse(String((options as { body?: string }).body)));
         return { ok: true };
       }
+      if (path in routes) return routes[path];
       return path === "/api/browser-auth/status" ? { queue: {}, ...status } : { accounts: [] };
     },
     openSheet() {}, closeSheet() {}, copyText() {}, showToast() {}, codexAuthSupported: () => true,
@@ -44,7 +47,7 @@ function load(status: { state: string; message?: string; email?: string; queue?:
   });
   const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
   const poll = async () => { await timers.at(-1)!(); await settle(); };
-  return { $, posts, bodies, status, settle, poll };
+  return { $, posts, bodies, status, routes, settle, poll, focused: () => focused };
 }
 
 test("once a code is emailed, Submit code is the only primary action", async () => {
@@ -83,12 +86,17 @@ test("once a code is emailed, Submit code is the only primary action", async () 
   t.status.state = "success";
   t.status.queue = { authExpired: true, failed: 2 }; // old failures are retried after this sign-in
   await t.poll();
-  expect(t.$("browser-wait").textContent).toBe("✓ Signed in. Chat deletions will work.");
+  expect(t.$("browser-done").hidden).toBe(false);
+  expect(t.$("browser-done-title").textContent).toBe("Signed in to claude.ai");
+  expect(t.$("browser-done-detail").textContent).toBe("Retrying 2 chat deletions…");
+  expect(t.$("browser-wait").hidden).toBe(true);
   expect(t.posts).toContain("/api/chat-queue/retry");
   expect(submit.disabled).toBe(false);
   expect(submit.classes.has("is-busy")).toBe(false);
   expect(t.$("btn-browser-start").hidden).toBe(false);
   expect(t.$("btn-browser-start").textContent).toBe("Sign in again");
+  expect(t.$("btn-browser-start").classes.has("btn-link")).toBe(true);
+  expect(t.$("btn-browser-start").classes.has("btn-big")).toBe(false);
   expect(t.$("form-browser-code").hidden).toBe(true);
   expect(t.$("btn-browser-resend").hidden).toBe(true);
 });
@@ -148,4 +156,135 @@ test("a browser claude.ai refused is shown as such, without a check to solve or 
   const start = t.$("btn-browser-start");
   expect(start.textContent).toBe("Try again later");
   expect(start.classes.has("btn-primary")).toBe(false);
+});
+
+test("browser success hides the stale warning and email line, and Done is the primary action", async () => {
+  const t = load({ state: "idle", email: "owner@example.test", queue: { authExpired: true, failed: 1 } });
+  t.$("btn-browser-auth").handlers.click!();
+  await t.settle();
+  expect(t.$("browser-queue").hidden).toBe(false);
+  expect(t.$("browser-account").hidden).toBe(false);
+  expect(t.$("browser-done").hidden).toBe(true);
+  expect(t.$("btn-browser-cancel").textContent).toBe("Close");
+
+  t.$("btn-browser-start").handlers.click!();
+  await t.settle();
+  t.status.state = "success";
+  await t.poll();
+  expect(t.$("browser-queue").hidden).toBe(true);
+  expect(t.$("browser-account").hidden).toBe(true);
+  expect(t.$("browser-done").hidden).toBe(false);
+  expect(t.$("btn-browser-cancel").textContent).toBe("Done");
+  expect(t.$("btn-browser-cancel").classes.has("btn-primary")).toBe(true);
+  expect(t.$("btn-browser-cancel").classes.has("btn-ghost")).toBe(false);
+  expect(t.focused()).toBe("btn-browser-cancel");
+  expect(t.$("btn-browser-start").hidden).toBe(false);
+  expect(t.$("btn-browser-start").textContent).toBe("Sign in again");
+});
+
+test("browser success with nothing queued explains what the login is for", async () => {
+  const t = load({ state: "success", queue: {} });
+  t.$("btn-browser-auth").handlers.click!();
+  await t.settle();
+  expect(t.$("browser-done").hidden).toBe(false);
+  expect(t.$("browser-done-detail").textContent).toBe("Chats you choose to delete when ending a session will be removed from Claude.");
+  expect(t.posts).not.toContain("/api/chat-queue/retry");
+});
+
+test("browser success counts retries down, then says the deletions are done", async () => {
+  const t = load({ state: "idle", queue: { authExpired: true, failed: 3 } });
+  t.$("btn-browser-auth").handlers.click!();
+  await t.settle();
+  t.$("btn-browser-start").handlers.click!();
+  await t.settle();
+  t.status.state = "success";
+  t.status.queue = { authExpired: true, failed: 3 };
+  await t.poll();
+  expect(t.$("browser-done-detail").textContent).toBe("Retrying 3 chat deletions…");
+  t.status.queue = { pending: 1, failed: 0 };
+  await t.poll();
+  expect(t.$("browser-done-detail").textContent).toBe("Retrying 1 chat deletion…");
+  t.status.queue = { pending: 0, failed: 0 };
+  await t.poll();
+  expect(t.$("browser-done-detail").textContent).toBe("All waiting chat deletions are done.");
+});
+
+test("reopening the browser sheet after a success starts from a clean sign-in", async () => {
+  const t = load({ state: "success", queue: {} });
+  t.$("btn-browser-auth").handlers.click!();
+  await t.settle();
+  expect(t.$("browser-done").hidden).toBe(false);
+  t.status.state = "idle";
+  t.$("btn-browser-auth").handlers.click!();
+  await t.settle();
+  expect(t.$("browser-done").hidden).toBe(true);
+  expect(t.$("btn-browser-cancel").textContent).toBe("Close");
+  expect(t.$("btn-browser-cancel").classes.has("btn-primary")).toBe(false);
+  expect(t.$("btn-browser-start").classes.has("btn-link")).toBe(false);
+  expect(t.$("btn-browser-start").textContent).toBe("Sign in — email me a code");
+});
+
+test("an old success with an expired login still shows no finished block", async () => {
+  const t = load({ state: "success", queue: { authExpired: true, failed: 1 } });
+  t.$("btn-browser-auth").handlers.click!();
+  await t.settle();
+  expect(t.$("browser-done").hidden).toBe(true);
+  expect(t.$("btn-browser-cancel").textContent).toBe("Close");
+  expect(t.$("browser-queue").hidden).toBe(false);
+});
+
+test("Claude authorization success shows the finished block and a primary Done", async () => {
+  const t = load({ state: "idle" }, { "/api/claude-auth/status": { running: true, authorized: false, url: "https://x.test", stage: "url" } });
+  const sheetAuth = t.$("sheet-auth"); sheetAuth.hidden = false;
+  // Opened through the exported auth sheet opener: the start button in settings calls beginClaudeAuth.
+  const begin = t.$("btn-auth-restart").handlers.click!;
+  begin();
+  await t.settle();
+  expect(t.$("auth-done").hidden).toBe(true);
+  expect(t.$("btn-auth-cancel").textContent).toBe("Cancel");
+  t.routes["/api/claude-auth/status"] = { running: false, authorized: true };
+  await t.poll();
+  expect(t.$("auth-done").hidden).toBe(false);
+  expect(t.$("auth-done-title").textContent).toBe("Claude is signed in");
+  expect(t.$("auth-done-detail").textContent).toBe("New sessions can start now.");
+  expect(t.$("auth-wait").hidden).toBe(true);
+  expect(t.$("btn-auth-cancel").textContent).toBe("Done");
+  expect(t.$("btn-auth-cancel").classes.has("btn-primary")).toBe(true);
+  expect(t.focused()).toBe("btn-auth-cancel");
+  // Done only closes: there is no login run left to cancel.
+  await t.$("btn-auth-cancel").handlers.click!();
+  expect(t.posts).not.toContain("/api/claude-auth/cancel");
+  // Starting over resets it.
+  t.routes["/api/claude-auth/status"] = { running: true, authorized: false, stage: "url", url: "https://x.test" };
+  begin();
+  await t.settle();
+  expect(t.$("auth-done").hidden).toBe(true);
+  expect(t.$("btn-auth-cancel").textContent).toBe("Cancel");
+});
+
+test("Codex success shows the finished block and a primary Done, and a retry resets it", async () => {
+  const t = load({ state: "idle" }, { "/api/codex-auth/start": { state: "success" } });
+  t.$("sheet-codex-auth").hidden = false;
+  t.$("btn-codex-auth-retry").handlers.click!();
+  await t.settle();
+  expect(t.$("codex-auth-done").hidden).toBe(false);
+  expect(t.$("codex-auth-done-title").textContent).toBe("Codex is signed in");
+  expect(t.$("codex-auth-done-detail").textContent).toBe("New Codex sessions can start now.");
+  expect(t.$("codex-auth-region").hidden).toBe(true);
+  expect(t.$("btn-codex-auth-close").textContent).toBe("Done");
+  expect(t.$("btn-codex-auth-close").classes.has("btn-primary")).toBe(true);
+  expect(t.focused()).toBe("btn-codex-auth-close");
+
+  t.routes["/api/codex-auth/start"] = { state: "already_authenticated" };
+  t.$("btn-codex-auth-retry").handlers.click!();
+  await t.settle();
+  expect(t.$("codex-auth-done-title").textContent).toBe("Codex was already signed in");
+
+  t.routes["/api/codex-auth/start"] = { state: "failed", error: "nope" };
+  t.$("btn-codex-auth-retry").handlers.click!();
+  await t.settle();
+  expect(t.$("codex-auth-done").hidden).toBe(true);
+  expect(t.$("codex-auth-region").hidden).toBe(false);
+  expect(t.$("btn-codex-auth-close").textContent).toBe("Close");
+  expect(t.$("btn-codex-auth-close").classes.has("btn-primary")).toBe(false);
 });

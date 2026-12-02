@@ -538,6 +538,10 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
   <p class="sheet-body">If sessions fail to start because the server's Claude login expired, redo it here.</p>
   <a id="auth-link" class="btn btn-primary btn-big" target="_blank" rel="noopener" hidden>Open login page</a>
   <p id="auth-wait" class="hint">Starting…</p>
+  <div id="auth-done" class="auth-done" role="status" aria-live="polite" hidden>
+    <svg class="sr-done-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>
+    <div><p id="auth-done-title" class="auth-done-title"></p><p id="auth-done-detail" class="auth-done-detail"></p></div>
+  </div>
   <form id="form-auth-code" hidden>
     <input id="input-auth-code" class="field" type="text" placeholder="Paste the code here"
            autocomplete="off" autocapitalize="off" spellcheck="false" required>
@@ -552,6 +556,10 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
   <div class="grab"></div><button class="sheet-close" type="button" data-close aria-label="Close dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
   <h2 class="sheet-title" id="sheet-codex-auth-heading">Sign in to Codex</h2>
   <p class="sheet-body">Authorize the Codex CLI used by sessions on this server. Credentials never pass through this page.</p>
+  <div id="codex-auth-done" class="auth-done" role="status" aria-live="polite" hidden>
+    <svg class="sr-done-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>
+    <div><p id="codex-auth-done-title" class="auth-done-title"></p><p id="codex-auth-done-detail" class="auth-done-detail"></p></div>
+  </div>
   <div id="codex-auth-region" class="auth-status" role="status" aria-live="polite" aria-atomic="true">
     <p id="codex-auth-message">Starting device sign-in…</p>
     <div id="codex-auth-code-wrap" class="device-code-wrap" hidden>
@@ -588,6 +596,10 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
   <p class="sheet-body">A signed-in browser on the server deletes chats from Claude when you ask for it while ending a session. Sign in again if deletions start failing.</p>
   <p id="browser-queue" class="hint" hidden></p>
   <p id="browser-account" class="hint" hidden></p>
+  <div id="browser-done" class="auth-done" role="status" aria-live="polite" hidden>
+    <svg class="sr-done-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>
+    <div><p id="browser-done-title" class="auth-done-title"></p><p id="browser-done-detail" class="auth-done-detail"></p></div>
+  </div>
   <button id="btn-browser-start" class="btn btn-primary btn-big">Sign in — email me a code</button>
   <p id="browser-wait" class="hint" hidden></p>
   <form id="form-browser-code" hidden>
