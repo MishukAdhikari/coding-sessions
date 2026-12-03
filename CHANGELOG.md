@@ -7,6 +7,8 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-03
+
 ### Added
 - GitHub access now starts with **Sign in with GitHub**, the same device flow as `gh auth login`:
   the sheet shows a one-time code and a link to github.com/login/device, waits while you approve
