@@ -196,6 +196,8 @@ export interface ConnectorDependencies {
   secrets?: (names: string[]) => Promise<Record<string, string>>;
   /** Where a stdio connector without a working folder gets its own private one. */
   dataDir?: string;
+  /** Server log line sink; defaults to console.log. */
+  log?: (line: string) => void;
 }
 const json = <T>(text: string | null, fallback: T): T => { try { return text ? JSON.parse(text) as T : fallback; } catch { return fallback; } };
 
@@ -830,6 +832,7 @@ export class Connectors {
     const client = this.client(row);
     // A settings check probes again from the newest era, so an upgraded server is noticed.
     client.reset("settings", { renegotiate: true });
+    client.beginTrail();
     // Writes apply only if this is still the latest check for the same URL, token and state.
     const current = () => this.checks.get(id) === abort && !abort.signal.aborted;
     const guard = "WHERE id=? AND url=? AND auth_epoch=? AND enabled=1";
@@ -847,6 +850,11 @@ export class Connectors {
       // Local explanations only (a refused destination, a missing secret or command, an unsupported era), never upstream text.
       blocked = error instanceof DestinationError || error instanceof ConnectorError ? error.message
         : error instanceof UpstreamError && (Object.values(UPSTREAM_NOTICES) as string[]).includes(error.message) ? error.message : null;
+      // An unreachable or unexpected answer explains itself from what each HTTP attempt returned (already redacted, local text only).
+      if (status === "unavailable" && !blocked && row.transport !== "stdio") {
+        blocked = client.diagnostics();
+        if (blocked) (this.deps.log ?? ((line: string) => console.log(line)))(`Connector check failed (${row.id}, ${this.endpoint(row)?.host ?? "unknown host"}): ${blocked}`);
+      }
     }
     if (current()) {
       this.db.query(`UPDATE mcp_connectors SET check_status=?,check_detail=?,check_at=? ${guard}`).run(status, blocked, this.now(), id, row.url, row.auth_epoch);

@@ -277,13 +277,13 @@ test("an idle stdio session is reaped", async () => {
 
 /* ---------- through the registry ---------- */
 
-function registry(env: Record<string, string> = LOOPBACK, secrets: Record<string, string> = {}) {
+function registry(env: Record<string, string> = LOOPBACK, secrets: Record<string, string> = {}, log?: (line: string) => void) {
   const database = new Database(":memory:");
   applyDatabaseSchema(database);
   const key = randomBytes(32);
   const dataDir = mkdtempSync(join(tmpdir(), "cs-data-"));
   const connectors = new Connectors({
-    database, codec: () => createSecretCodec(key), env, dataDir, isLive: async () => true,
+    database, codec: () => createSecretCodec(key), env, dataDir, isLive: async () => true, ...(log ? { log } : {}),
     secrets: async names => Object.fromEntries(names.filter(name => name in secrets).map(name => [name, secrets[name]!])),
   });
   const launch = (provider = "codex") => {
@@ -393,6 +393,87 @@ test("a legacy SSE connector works through the registry's vetted transport", asy
   r.connectors.setDefaultProviders(view.id, ["codex"]);
   const token = r.launch();
   expect(await r.connectors.call(token, "old__legacy", {})).toEqual({ content: [{ type: "text", text: "sse legacy" }] });
+  r.connectors.shutdown();
+});
+
+/* ---------- failed checks explain themselves ---------- */
+
+const BEARER = "oauth_access_SECRETVALUE_0123456789";
+const SLACK_TOKEN = "xoxp-1234567890-abcdefghij-KLMNOP";
+
+test("a failed check names every attempt: initialize refused with 400, then the HTTP+SSE fallback refused with 405", async () => {
+  const lines: string[] = [];
+  const mock = serve((req, msg) => {
+    if (req.method === "GET") return new Response("method not allowed", { status: 405, headers: { "content-type": "text/plain" } });
+    if (msg.method === "initialize") return Response.json({ error: "invalid_protocol_version", echoed: `Bearer ${BEARER}`, user: SLACK_TOKEN }, { status: 400 });
+    return new Response("nope", { status: 404 });
+  });
+  const r = registry(LOOPBACK, {}, line => lines.push(line));
+  const view = await r.connectors.add({ name: "Slack", url: mock.url, token: BEARER });
+  const checked = await r.connectors.check(view.id);
+  expect(checked.state).toBe("unavailable");
+  const detail = checked.check_detail!;
+  expect(detail).toContain("server/discover: HTTP 404");
+  expect(detail).toContain("initialize (2025-11-25): HTTP 400");
+  expect(detail).toContain("invalid_protocol_version");
+  expect(detail).toContain("HTTP+SSE GET: HTTP 405 text/plain");
+  expect(detail.length).toBeLessThanOrEqual(500);
+  expect(detail).not.toContain(BEARER);
+  expect(detail).not.toContain(SLACK_TOKEN);
+  expect(detail).not.toContain("xoxp");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`Connector check failed (${view.id}, 127.0.0.1:${mock.port})`);
+  expect(lines[0]).toContain("initialize (2025-11-25): HTTP 400");
+  expect(lines[0]).not.toContain(BEARER);
+  r.connectors.shutdown();
+});
+
+test("a JSON-RPC error body is summarised by its code and message, with tokens removed", async () => {
+  const lines: string[] = [];
+  const mock = serve((req, msg) => {
+    if (req.method === "GET") return new Response("", { status: 405 });
+    if (msg.method === "server/discover") return Response.json({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `unknown method for ${SLACK_TOKEN}` } }, { status: 404 });
+    return Response.json({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Invalid Request: bad\u0007 version\nabc", data: { secret: BEARER } } }, { status: 400 });
+  });
+  const r = registry(LOOPBACK, {}, line => lines.push(line));
+  const view = await r.connectors.add({ name: "Rpc", url: mock.url, token: BEARER });
+  const detail = (await r.connectors.check(view.id)).check_detail!;
+  expect(detail).toContain("JSON-RPC error -32601");
+  expect(detail).toContain("JSON-RPC error -32600: Invalid Request: bad version abc");
+  expect(detail).not.toContain(SLACK_TOKEN);
+  expect(detail).not.toContain(BEARER);
+  expect(detail).not.toMatch(/[\u0000-\u001f]/);
+  r.connectors.shutdown();
+});
+
+test("long token-shaped strings in a body are removed and the excerpt is short and single-line", async () => {
+  const mock = serve((req, msg) => {
+    if (req.method === "GET") return new Response("", { status: 405 });
+    return new Response(`<html>\n${"a1B2c3D4".repeat(10)} ghp_abcdefghijklmnop12345\n${"x ".repeat(400)}</html>`, { status: 400, headers: { "content-type": "text/html" } });
+  });
+  const r = registry();
+  const view = await r.connectors.add({ name: "Html", url: mock.url });
+  const detail = (await r.connectors.check(view.id)).check_detail!;
+  expect(detail).toContain("HTTP 400 text/html");
+  expect(detail).not.toContain("ghp_abc");
+  expect(detail).not.toContain("a1B2c3D4a1B2");
+  expect(detail).not.toContain("\n");
+  expect(detail.length).toBeLessThanOrEqual(500);
+  r.connectors.shutdown();
+});
+
+test("a 401 is still an auth failure with no diagnostic detail, and a good check keeps no detail", async () => {
+  const denied = serve(() => new Response(`bad token ${BEARER}`, { status: 401 }));
+  const r = registry();
+  const view = await r.connectors.add({ name: "Denied", url: denied.url, token: BEARER });
+  const checked = await r.connectors.check(view.id);
+  expect(checked.state).toBe("auth_failed");
+  expect(checked.check_detail).toBeNull();
+  const ok = sseServer();
+  const good = await r.connectors.add({ name: "Good", url: ok.url });
+  const result = await r.connectors.check(good.id);
+  expect(result.state).toBe("connected");
+  expect(result.check_detail).toBeNull();
   r.connectors.shutdown();
 });
 

@@ -18,6 +18,13 @@ release also lists how it was validated.
   GitHub is not connected yet.
 
 ### Fixed
+- A remote MCP connector whose **Test connection** fails as "unavailable" now says why. The
+  detail line lists each step that was tried (`server/discover`, `initialize`, the HTTP+SSE
+  fallback, `tools/list`) with its HTTP status, content type and a short excerpt of the answer
+  (a JSON-RPC error shows its code and message), for example
+  `initialize (2025-11-25): HTTP 400 — …; HTTP+SSE GET: HTTP 405`. Credentials and anything
+  token-shaped are removed, and the same line goes to the server log. Previously the sheet only
+  said the server could not be reached. Connection behaviour is unchanged.
 - Signing in to an external MCP connector that cannot be signed in automatically (Slack's, for
   one) no longer looks like a dead button. The reason now stays under **Sign in** instead of a
   toast that vanishes, in plain words, and the **Registered client** section opens with the client

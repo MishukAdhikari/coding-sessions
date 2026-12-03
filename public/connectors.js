@@ -229,6 +229,8 @@
       state.innerHTML = icon;
       state.append(document.createTextNode(label));
       $("connector-state-detail").textContent = view.check_detail || (STATES[view.state] ?? STATES.not_checked)[2];
+      // A server-explained failure (HTTP statuses, short excerpts) reads best in a compact monospace block.
+      $("connector-state-detail").classList?.toggle("hint-diagnostic", view.state === "unavailable" && !!view.check_detail);
       $("connector-server").textContent = view.server ? `${view.server.name}${view.server.version ? ` ${view.server.version}` : ""}` : "Not reported";
       const mode = view.auth?.mode ?? (view.credential.set ? "bearer" : "none");
       const oauth = view.auth?.oauth ?? null;
