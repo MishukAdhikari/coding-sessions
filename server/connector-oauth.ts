@@ -19,6 +19,16 @@ import { requestTokens, revokeTokens, verifyIdToken, type OidcContext } from "./
  * epoch, and the chosen endpoints are frozen with the pending attempt.
  */
 const METADATA_MAX = 64 * 1024;
+const REGISTRATION_ERRORS = new Set(["invalid_redirect_uri", "invalid_client_metadata", "invalid_software_statement", "unapproved_software_statement"]);
+
+/** The RFC 7591 error code of a refused registration, or null: nothing else of the body is trusted or kept. */
+async function registrationError(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = JSON.parse(await readBounded(response, METADATA_MAX));
+    const code = object(body) ? body.error : null;
+    return typeof code === "string" && /^[a-z_]{1,64}$/.test(code) && REGISTRATION_ERRORS.has(code) ? code : null;
+  } catch { await response.body?.cancel().catch(() => {}); return null; }
+}
 const TIMEOUT_MS = 20_000;
 const fail = (message: string): never => { throw new ConnectorError("invalid_request", message); };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -218,7 +228,13 @@ export class ConnectorOAuth {
         method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, signal,
         body: JSON.stringify({ ...metadata, application_type: "web" }),
       }).catch(error => fail(error instanceof DestinationError ? error.message : "The authorization server's registration endpoint is unavailable."));
-      if (response.status !== 200 && response.status !== 201) { await response.body?.cancel().catch(() => {}); return fail("The authorization server refused to register this app."); }
+      if (response.status !== 200 && response.status !== 201) {
+        // Upstream bodies are never echoed (they can reflect submitted values); only a fixed RFC 7591 code is named.
+        const code = await registrationError(response);
+        const hint = code === "invalid_redirect_uri"
+          ? ` The provider does not accept this app's callback URL ${this.callbackUrl()}; ask the provider to allow that host, or use a bearer token or a registered client instead.` : "";
+        return fail(`The authorization server refused to register this app${code ? ` (${code})` : ""}.${hint}`);
+      }
       let body: unknown;
       try { body = JSON.parse(await readBounded(response, METADATA_MAX)); } catch { return fail("The authorization server's registration response is invalid."); }
       if (!object(body) || typeof body.client_id !== "string" || !/^[\x21-\x7e]{1,512}$/.test(body.client_id)) return fail("The authorization server's registration response is invalid.");
