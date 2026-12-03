@@ -219,6 +219,68 @@ function supportedFallback(error: Record<string, unknown>): string {
   return legacy ?? fail("protocol", UPSTREAM_NOTICES.unsupportedVersion);
 }
 
+/* ---------- diagnostics: what each HTTP attempt answered, for a failed check ---------- */
+
+/** One HTTP attempt, already scrubbed: nothing here can hold a credential or a token-shaped string. */
+interface Attempt { step: string; status: number | null; type: string; body: string }
+const MAX_ATTEMPTS = 12;
+const PEEK_BYTES = 2048;
+const TOKEN_SHAPES: RegExp[] = [
+  /\bxox[a-z]-[A-Za-z0-9-]+/gi, /\bgh[a-z]_[A-Za-z0-9_]{8,}/gi, /\bBearer\s+\S+/gi,
+  /\b[A-Fa-f0-9]{32,}\b/g, /[A-Za-z0-9+/_=-]{32,}/g,
+];
+/** Strips control characters and anything token-shaped, on top of the exact-secret redaction. */
+function scrub(text: string): string {
+  let out = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim();
+  for (const shape of TOKEN_SHAPES) out = out.replace(shape, "[redacted]");
+  return out;
+}
+/** A short single-line excerpt of a response body; a JSON-RPC error is reduced to its code and message. */
+export function excerpt(text: string, secrets: Array<string | null | undefined>, max = 300): string {
+  let raw = redact(text, secrets);
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const error = object(parsed) ? parsed.error : null;
+    if (object(error) && (typeof error.code === "number" || typeof error.message === "string")) {
+      raw = `JSON-RPC error ${typeof error.code === "number" ? error.code : "?"}${typeof error.message === "string" ? `: ${redact(error.message, secrets)}` : ""}`;
+    }
+  } catch { /* not JSON: use the text as it is */ }
+  const clean = scrub(scrub(raw).slice(0, max));
+  return clean.length < scrub(raw).length ? `${clean}…` : clean;
+}
+/** Reads at most PEEK_BYTES of a body that nothing else will read. Never throws. */
+async function peekText(response: Response, signal: AbortSignal): Promise<string> {
+  try {
+    const reader = response.body?.getReader();
+    if (!reader) return "";
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (size < PEEK_BYTES && !signal.aborted) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        chunks.push(chunk.value); size += chunk.value.byteLength;
+      }
+    } finally { await reader.cancel().catch(() => {}); try { reader.releaseLock(); } catch { /* already released */ } }
+    return Buffer.concat(chunks).toString("utf8");
+  } catch { return ""; }
+}
+/** "server/discover: HTTP 404 — …; initialize (2025-11-25): HTTP 400 — …", at most `limit` characters. */
+function summarize(trail: Attempt[], limit = 500): string | null {
+  if (!trail.length) return null;
+  const line = (entry: Attempt, room: number) => {
+    const type = entry.type && entry.type !== "application/json" ? ` ${entry.type}` : "";
+    const head = entry.status === null ? `${entry.step}: ${entry.body}` : `${entry.step}: HTTP ${entry.status}${type}`;
+    const body = entry.status !== null && entry.body && room > 0 ? ` — ${entry.body.length > room ? `${entry.body.slice(0, room)}…` : entry.body}` : "";
+    return head + body;
+  };
+  for (const room of [300, 160, 80, 40, 0]) {
+    const text = trail.map(entry => line(entry, room)).join("; ");
+    if (text.length <= limit) return text;
+  }
+  return `${trail.map(entry => line(entry, 0)).join("; ").slice(0, limit - 1)}…`;
+}
+
 /** Reads a body with a hard byte cap; never buffers more than the cap. */
 async function boundedText(response: Response, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
@@ -481,6 +543,7 @@ class SseChannel extends StreamChannel {
     const { response, release, sent } = await this.client.post(this.endpoint, message, {}, call, "endpoint");
     for (const value of sent) this.sent.add(value);
     try {
+      if (!response.ok) this.client.noteResponse("HTTP+SSE POST", response, await peekText(response, call.signal ?? new AbortController().signal), sent);
       if (response.status === 401) { this.client.rejected(sent); fail("auth"); }
       if (response.status === 403) fail("forbidden");
       // The server no longer knows this session: nothing was processed.
@@ -614,6 +677,15 @@ export class UpstreamClient {
   }
 
   private readonly lifetime = new AbortController();
+  private trail: Attempt[] = [];
+  /** Starts a fresh record of HTTP attempts (a settings check calls this first). */
+  beginTrail(): void { this.trail = []; }
+  /** A human-readable account of the HTTP attempts since beginTrail, already redacted; null when there were none. */
+  diagnostics(): string | null { return summarize(this.trail); }
+  noteResponse(step: string, response: Response, text: string, sent: string[]): void {
+    this.note({ step, status: response.status, type: (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase(), body: excerpt(text, [...sent, ...this.extraSecrets()]) });
+  }
+  private note(attempt: Attempt): void { this.trail.push(attempt); if (this.trail.length > MAX_ATTEMPTS) this.trail.shift(); }
   /** Forget a cached session (e.g. before a fresh settings check); renegotiate also forgets the transport that worked. */
   reset(key?: string, options: { renegotiate?: boolean } = {}): void {
     if (options.renegotiate) this.era = null;
@@ -672,19 +744,26 @@ export class UpstreamClient {
    * POST one request and read its reply message, whatever the status: callers classify.
    * 401 and 403 mean the same in every era and fail here.
    */
-  private async exchange(body: Record<string, unknown>, id: number, extra: Record<string, string>, call: Call): Promise<{ status: number; message: Record<string, unknown> | null; sessionId: string | null; sent: string[] }> {
-    const { response, signal, release, sent } = await this.post(this.options.url!, body, extra, call);
+  private async exchange(body: Record<string, unknown>, id: number, extra: Record<string, string>, call: Call, step = String(body.method)): Promise<{ status: number; message: Record<string, unknown> | null; sessionId: string | null; sent: string[] }> {
+    let posted: Posted;
+    try { posted = await this.post(this.options.url!, body, extra, call); }
+    catch (error) {
+      if (error instanceof UpstreamError && !["cancelled", "auth", "forbidden"].includes(error.kind)) this.note({ step, status: null, type: "", body: `no response (${error.kind})` });
+      throw error;
+    }
+    const { response, signal, release, sent } = posted;
+    const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    let text: string | null = null;
     try {
       if (response.status === 401) { this.rejected(sent); fail("auth"); }
       if (response.status === 403) fail("forbidden");
-      const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       let message: Record<string, unknown> | null = null;
       try {
         if (type === "text/event-stream" && response.ok) {
           message = await sseResponse(response, id, signal, value => this.notice(redact(value, [...sent, ...this.extraSecrets()])));
         } else if (type === "application/json" && (response.ok || response.status === 400)) {
           // Only a 400's body can matter (a recognized 2026 error); other failures are classified by status alone.
-          const text = await boundedText(response, signal);
+          text = await boundedText(response, signal);
           let parsed: unknown = null;
           try { parsed = JSON.parse(text); } catch { if (response.ok) fail("protocol"); }
           if (object(parsed)) message = parsed;
@@ -697,6 +776,9 @@ export class UpstreamClient {
       if (signal.aborted) fail(reasonKind(signal, "cancelled"));
       return { status: response.status, message, sessionId: response.headers.get("mcp-session-id"), sent };
     } finally {
+      // Record what this attempt answered (for a failed check's explanation); a body nothing else read is peeked at.
+      if (!response.ok && text === null && !signal.aborted) text = await peekText(response, signal);
+      this.note({ step, status: response.status, type, body: response.ok ? "" : excerpt(text ?? "", [...sent, ...this.extraSecrets()]) });
       release();
       response.body?.cancel().catch(() => {});
     }
@@ -710,7 +792,7 @@ export class UpstreamClient {
     const version = MODERN_VERSIONS[0]!;
     const id = this.next();
     const { status, message: raw, sent } = await this.exchange({ jsonrpc: "2.0", id, method: "server/discover", params: modernParams({}, version) },
-      id, modernHeaders("server/discover", {}, version), call);
+      id, modernHeaders("server/discover", {}, version), call, "server/discover");
     const message = raw ? redact(raw, this.secretsFor(sent)) : null;
     const error = message && object(message.error) ? message.error : null;
     // A recognized modern error: this is a 2026 server. Use a 2025 version it lists, or fail clearly; never guess.
@@ -753,7 +835,7 @@ export class UpstreamClient {
     const id = this.next();
     const { status, message, sessionId, sent } = await this.exchange({ jsonrpc: "2.0", id, method: "initialize", params: {
       protocolVersion: UPSTREAM_VERSIONS[0], capabilities: {}, clientInfo: CLIENT_INFO,
-    } }, id, {}, call);
+    } }, id, {}, call, `initialize (${UPSTREAM_VERSIONS[0]})`);
     if (status === 400 || status === 404 || status === 405) return "sse";
     if (status < 200 || status >= 300) fail("unavailable");
     if (!message) fail("protocol");
@@ -819,11 +901,15 @@ export class UpstreamClient {
       clearTimeout(timer);
       abort.abort();
       if (local(error)) throw error;
-      return fail(reasonKind(abort.signal, "unavailable"));
+      const kind = reasonKind(abort.signal, "unavailable");
+      if (kind !== "cancelled") this.note({ step: "HTTP+SSE GET", status: null, type: "", body: `no response (${kind})` });
+      return fail(kind);
     }
     const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
     if (response.status === 401 || response.status === 403 || !response.ok || type !== "text/event-stream") {
       clearTimeout(timer);
+      const body = response.ok ? "" : excerpt(await peekText(response, abort.signal), [...sent, ...this.extraSecrets()]);
+      this.note({ step: "HTTP+SSE GET", status: response.status, type, body });
       response.body?.cancel().catch(() => {});
       abort.abort();
       if (response.status === 401) { this.rejected(sent); fail("auth"); }
