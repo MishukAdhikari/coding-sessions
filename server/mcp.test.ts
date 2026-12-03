@@ -91,6 +91,13 @@ test("list_sessions reports state and the archive on request", async () => {
   expect(r.structuredContent.ended[0].archive_id).toBe(7);
 });
 
+test("a tool result's text block is the compact JSON of its structuredContent", async () => {
+  const { deps } = harness();
+  const r = await call(deps, "list_sessions", {});
+  expect(r.content[0].text).toBe(JSON.stringify(r.structuredContent));
+  expect(r.content[0].text).not.toContain("\n");
+});
+
 test("launch_session with a prompt waits for a steady screen, then sends it", async () => {
   const { deps, sent } = harness();
   const r = await call(deps, "launch_session", { name: "demo", project_id: 1, prompt: "fix the tests" });

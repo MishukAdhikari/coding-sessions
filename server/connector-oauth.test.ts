@@ -61,6 +61,7 @@ function provider(mode: Mode = {}) {
     }
     if (/^\/as2?\/register$/.test(url.pathname) && req.method === "POST") {
       const meta = JSON.parse(body);
+      if (mode.dcrRefuse) return new Response(mode.dcrRefuse as string, { status: 400, headers: { "content-type": "application/json" } });
       return json({ client_id: "dcr-client", ...(mode.dcrNoSecret ? {} : { client_secret: CANARY.secret }),
         token_endpoint_auth_method: (mode.dcrMethod as string) ?? "client_secret_basic", redirect_uris: meta.redirect_uris }, 201);
     }
@@ -494,4 +495,28 @@ test("the client-metadata probe classifies challenges as unreachable and foreign
     results[mode] = r.ok ? "ok" : r.kind;
   }
   expect(results).toEqual({ ok: "ok", redirect: "unreachable", forbidden: "unreachable", html: "unreachable", foreign: "mismatch" });
+});
+
+test("a refused registration names the RFC 7591 error code and never echoes the provider's text", async () => {
+  const refused = async (body: string) => {
+    const p = provider({ dcrRefuse: body });
+    const f = fixture(p);
+    return f.oauth.start(await oauthConnector(f, p), SESSION).catch(e => e);
+  };
+  const redirect = await refused(JSON.stringify({ error: "invalid_redirect_uri", error_description: `host not allowed ${CANARY.secret}` }));
+  expect(redirect).toMatchObject({ code: "invalid_request" });
+  expect(redirect.message).toContain("invalid_redirect_uri");
+  expect(redirect.message).toContain(`does not accept this app's callback URL ${CALLBACK}`);
+  expect(redirect.message).toMatch(/bearer token|registered client/);
+  expect(redirect.message).not.toContain(CANARY.secret);
+  expect(redirect.message).not.toContain("host not allowed");
+  const metadata = await refused(JSON.stringify({ error: "invalid_client_metadata", error_description: "leaky text" }));
+  expect(metadata.message).toContain("invalid_client_metadata");
+  expect(metadata.message).not.toContain("leaky text");
+  expect(metadata.message).not.toContain("does not accept");
+  // Anything else stays generic: unknown codes, non-JSON, malformed or oversized bodies.
+  for (const body of [JSON.stringify({ error: "server_error_with_secret" }), JSON.stringify({ error: "INVALID" }), JSON.stringify({ error: { code: "invalid_redirect_uri" } }), "<html>no</html>", "x".repeat(200_000)]) {
+    const generic = await refused(body);
+    expect(generic.message).toBe("The authorization server refused to register this app.");
+  }
 });

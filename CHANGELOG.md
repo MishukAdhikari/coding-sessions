@@ -18,6 +18,14 @@ release also lists how it was validated.
   GitHub is not connected yet.
 
 ### Fixed
+- A provider that refuses to register this app at sign-in now says which RFC 7591 error it sent
+  (`invalid_redirect_uri`, `invalid_client_metadata`, ...) instead of a bare refusal; for
+  `invalid_redirect_uri` the message names the callback URL to ask the provider to allow, or points
+  to a bearer token or registered client. Nothing else from the provider's reply is shown.
+- An MCP server that rejects the newest 2025 protocol version with a JSON-RPC error on `initialize`
+  is now offered the older 2025 versions in turn before the app falls back to HTTP+SSE.
+- MCP tool results carry compact JSON in their text block (the same data as `structuredContent`),
+  no longer pretty-printed.
 - A remote MCP connector whose **Test connection** fails as "unavailable" now says why. The
   detail line lists each step that was tried (`server/discover`, `initialize`, the HTTP+SSE
   fallback, `tools/list`) with its HTTP status, content type and a short excerpt of the answer

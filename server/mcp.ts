@@ -488,7 +488,7 @@ export const TOOLS = [
 type ToolResult = { content: Array<{ type: "text"; text: string }>; structuredContent?: Record<string, unknown>; isError?: boolean };
 
 const ok = (data: Record<string, unknown>): ToolResult =>
-  ({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data });
+  ({ content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data });
 export type ErrorCode = "invalid_argument" | "not_found" | "conflict" | "unavailable" | "failed";
 
 /** A tool error: plain text for every client, and {error: {code, message, next}} for agents. */
