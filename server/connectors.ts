@@ -57,7 +57,8 @@ export interface ConnectorView {
 export interface ExposedTool { name: string; title?: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, boolean> }
 
 export class ConnectorError extends Error {
-  constructor(public readonly code: "unauthorized" | "invalid_request" | "not_found" | "denied" | "unavailable" | "rate_limited" | "storage", message: string) {
+  /** `reason` is an optional machine-readable refinement the UI can act on (e.g. "registered_client_required"). */
+  constructor(public readonly code: "unauthorized" | "invalid_request" | "not_found" | "denied" | "unavailable" | "rate_limited" | "storage", message: string, public readonly reason?: string) {
     super(message); this.name = "ConnectorError";
   }
 }

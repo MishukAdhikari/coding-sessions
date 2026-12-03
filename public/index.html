@@ -932,11 +932,12 @@ Open a terminal on the server…</span><span class="connection-detail">Interacti
     </dl>
     <p id="connector-oauth-notice" class="hint connector-notice" role="status" hidden></p>
     <button id="btn-connector-signin" class="btn btn-primary btn-big" type="button">Sign in</button>
+    <p id="connector-signin-error" class="hint hint-warning connector-notice" role="alert" hidden></p>
     <p id="connector-signin-hint" class="hint">You approve access on the provider’s page, then come back here.</p>
     <button id="btn-connector-disconnect" class="btn btn-ghost btn-big row-danger" type="button">Disconnect account…</button>
-    <details class="connector-advanced">
+    <details id="connector-registered-client" class="connector-advanced">
       <summary>Registered client (advanced)</summary>
-      <p class="hint">Sign-in works with providers that identify themselves in sign-in responses (RFC 9207) and support S256 PKCE. For others, use a bearer token.</p>
+      <p class="hint">Automatic sign-in works with providers whose sign-in replies say who sent them and that support S256 PKCE. For others, add a registered client or use a bearer token.</p>
       <p class="hint">A registered client is only needed when the provider cannot register this app itself. Register this redirect URI with it: <code id="connector-callback-url"></code></p>
       <p class="hint">Providers that accept client metadata documents fetch <code id="connector-cimd-url"></code>; it must be publicly reachable without a login or challenge.</p>
       <form id="form-connector-client" class="proj-form" autocomplete="off">

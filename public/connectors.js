@@ -47,6 +47,7 @@
     let oauthUrls = null; // { callback_url, client_metadata_url } from the server's configured origin
     let disconnectArmed = false;
     let pendingSignIn = null; // a provider URL held back while a notice is shown
+    let signInError = null; // { message, code } of the last failed sign-in start; shown inline until the next attempt
 
     const post = (path, body = {}) => api(path, { method: "POST", body: JSON.stringify(body) });
     const when = (ms) => ms ? agoStr(ms) : "never";
@@ -171,7 +172,7 @@
       }
     }
 
-    async function mutate(action) {
+    async function mutate(action, { onError } = {}) {
       if (busy) return null;
       busy = true;
       const mine = ++generation;
@@ -185,7 +186,7 @@
       // Navigation (open, Back, Close, another connector) bumps the generation: a late response
       // still happened on the server, but its result is not shown or acted on.
       if (mine !== generation) return null;
-      if (failed) { showToast(failed.message); await load(); return null; }
+      if (failed) { if (!onError?.(failed)) showToast(failed.message); await load(); return null; }
       // UI state changes only here, after the guard; actions only talk to the server.
       if (result?.removed) current = null;
       renderDetail(); loadAudit();
@@ -319,6 +320,12 @@
       const notice = $("connector-oauth-notice");
       notice.hidden = !pendingSignIn?.notice;
       notice.textContent = pendingSignIn?.notice ?? "";
+      const problem = $("connector-signin-error");
+      problem.hidden = !signInError;
+      problem.textContent = signInError
+        ? (signInError.code === "registered_client_required" && oauthUrls?.callback_url
+          ? `${signInError.message} Register this redirect URI with the provider: ${oauthUrls.callback_url}` : signInError.message)
+        : "";
       $("connector-callback-url").textContent = oauthUrls?.callback_url ?? "";
       $("connector-cimd-url").textContent = oauthUrls?.client_metadata_url ?? "";
       const client = view.oauth_client;
@@ -366,6 +373,7 @@
       generation++;
       current = view;
       pendingSignIn = null;
+      signInError = null;
       disconnectArmed = false;
       $("input-connector-client-secret").value = "";
       $("input-connector-token").value = "";
@@ -442,6 +450,7 @@
     $("btn-connector-auth-apply").addEventListener("click", () => {
       if (!current) return;
       const mode = $("select-connector-auth").value;
+      signInError = null;
       mutate(() => post(`/api/connectors/${current.id}/auth`, { mode }))
         .then(result => { if (result) showToast("Authentication changed. The saved token or sign-in and tool approvals were cleared."); });
     });
@@ -449,7 +458,19 @@
       if (!current) return;
       // A notice (e.g. client metadata not reachable) was shown: continue only on a second, deliberate click.
       if (pendingSignIn) { const url = pendingSignIn.url; pendingSignIn = null; location.assign(url); return; }
-      const result = await mutate(() => post(`/api/connectors/${current.id}/oauth/start`));
+      signInError = null;
+      const result = await mutate(() => post(`/api/connectors/${current.id}/oauth/start`), {
+        // Persistent and inline, right under the button; a toast would vanish before it was read.
+        onError: (error) => {
+          signInError = { message: error.message, code: error.code };
+          if (error.code === "registered_client_required") {
+            $("connector-registered-client").open = true;
+            // After load() re-renders (which skips a focused field), the next step is ready to type.
+            setTimeout(() => $("input-connector-client-id").focus(), 0);
+          }
+          return true;
+        },
+      });
       if (!result?.authorization_url) return;
       if (result.notice) { pendingSignIn = { url: result.authorization_url, notice: result.notice }; renderDetail(); return; }
       location.assign(result.authorization_url);
@@ -477,11 +498,14 @@
       const issuer = $("input-connector-client-issuer").value.trim();
       if (secret) body.client_secret = secret;
       if (issuer) body.issuer = issuer;
+      signInError = null;
       mutate(() => post(`/api/connectors/${current.id}/oauth-client`, body))
         .then(result => { if (result) { $("input-connector-client-secret").value = ""; showToast("Client saved. Sign in to use it."); } });
     });
     $("btn-connector-client-remove").addEventListener("click", () => {
-      if (current) mutate(() => post(`/api/connectors/${current.id}/oauth-client`, { client_id: null }));
+      if (!current) return;
+      signInError = null;
+      mutate(() => post(`/api/connectors/${current.id}/oauth-client`, { client_id: null }));
     });
 
     $("btn-connector-token-remove").addEventListener("click", () => {

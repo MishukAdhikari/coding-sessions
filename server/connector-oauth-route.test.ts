@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { applyDatabaseSchema } from "./db-schema";
 import { createSecretCodec } from "./secrets";
-import { Connectors } from "./connectors";
+import { ConnectorError, Connectors } from "./connectors";
 import { ConnectorOAuth } from "./connector-oauth";
 import { handleConnectorOAuthPublic } from "./connector-oauth-route";
 import { handleConnectorsRoute } from "./connectors-route";
@@ -77,6 +77,15 @@ test("starting sign-in and setting a preregistered client are browser-session on
   // Starting against an unreachable server fails cleanly as JSON, not a 500.
   const start = await req("oauth/start", {});
   expect([400, 503]).toContain(start!.status);
+});
+
+test("a ConnectorError reason reaches the browser as a machine-readable code", async () => {
+  const f = fixture();
+  const { id } = await f.connectors.add({ name: "Files", url: "http://127.0.0.1:9/mcp" });
+  f.oauth.start = async () => { throw new ConnectorError("invalid_request", "Add a registered client.", "registered_client_required"); };
+  const response = await handleConnectorsRoute(new Request(`${ORIGIN}/api/connectors/${id}/oauth/start`, { method: "POST", headers: { cookie: "xs_auth=browser-a", origin: ORIGIN }, body: "{}" }), f.deps);
+  expect(response!.status).toBe(400);
+  expect(await response!.json()).toEqual({ error: "Add a registered client.", code: "registered_client_required" });
 });
 
 test("disconnect is browser-session only and reports the remote revocation result", async () => {

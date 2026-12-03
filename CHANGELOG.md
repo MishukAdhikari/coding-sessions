@@ -18,6 +18,10 @@ release also lists how it was validated.
   GitHub is not connected yet.
 
 ### Fixed
+- Signing in to an external MCP connector that cannot be signed in automatically (Slack's, for
+  one) no longer looks like a dead button. The reason now stays under **Sign in** instead of a
+  toast that vanishes, in plain words, and the **Registered client** section opens with the client
+  ID field focused and the redirect URI to register.
 - Deleting a session's workspace also removes git worktrees its agents created next to it
   (`git worktree add ../name`), which used to be left behind as dead folders. A worktree still
   in use by a live session blocks the delete. The delete warning now counts uncommitted changes
