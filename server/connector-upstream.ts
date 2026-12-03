@@ -830,12 +830,23 @@ export class UpstreamClient {
 
   /* ---------- 2025 Streamable HTTP ---------- */
 
-  /** initialize; "sse" when the server answers 400, 404 or 405 (the spec's cue to try HTTP+SSE). */
+  /**
+   * initialize; "sse" when the server answers 400, 404 or 405 (the spec's cue to try HTTP+SSE).
+   * A JSON-RPC error reply (a 400, or an error on a 2xx) means the server may dislike the offered
+   * version: offer the next one, at most once per known version, before giving up on that era.
+   */
   private async initialize(call: Call): Promise<Channel | "sse"> {
-    const id = this.next();
-    const { status, message, sessionId, sent } = await this.exchange({ jsonrpc: "2.0", id, method: "initialize", params: {
-      protocolVersion: UPSTREAM_VERSIONS[0], capabilities: {}, clientInfo: CLIENT_INFO,
-    } }, id, {}, call, `initialize (${UPSTREAM_VERSIONS[0]})`);
+    let reply: { status: number; message: Record<string, unknown> | null; sessionId: string | null; sent: string[]; id: number } | null = null;
+    for (const version of UPSTREAM_VERSIONS) {
+      const id = this.next();
+      const answer = await this.exchange({ jsonrpc: "2.0", id, method: "initialize", params: {
+        protocolVersion: version, capabilities: {}, clientInfo: CLIENT_INFO,
+      } }, id, {}, call, `initialize (${version})`);
+      reply = { ...answer, id };
+      const refusedVersion = answer.message !== null && object(answer.message.error) && (answer.status === 400 || (answer.status >= 200 && answer.status < 300));
+      if (!refusedVersion) break;
+    }
+    const { status, message, sessionId, sent, id } = reply!;
     if (status === 400 || status === 404 || status === 405) return "sse";
     if (status < 200 || status >= 300) fail("unavailable");
     if (!message) fail("protocol");

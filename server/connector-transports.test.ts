@@ -144,6 +144,70 @@ for (const [label, refuse] of [
   });
 }
 
+/* ---------- 2025 version negotiation ---------- */
+
+const modernMiss = (msg: any) => msg.method === "server/discover";
+const versionOf = (seen: Seen[]) => seen.filter(entry => entry.method === "initialize").map(entry => entry.params.protocolVersion);
+
+test("a 400 JSON-RPC error for 2025-11-25 retries initialize with 2025-06-18 and connects over Streamable HTTP", async () => {
+  const mock = serve((_req, msg) => {
+    if (modernMiss(msg)) return new Response(null, { status: 404 });
+    if (msg.method === "initialize") return msg.params.protocolVersion === "2025-11-25" ? rpcError(msg, -32602, 400, { supported: ["2025-06-18"] }) : legacyInit(msg, "2025-06-18");
+    if (msg.id === undefined) return new Response(null, { status: 202 });
+    return reply(msg, { tools: [tool("t")] });
+  });
+  const upstream = client(mock.url);
+  const session = await upstream.session("a");
+  expect(session.protocolVersion).toBe("2025-06-18");
+  expect(session.transport).toBe("streamable-http");
+  expect(versionOf(mock.seen)).toEqual(["2025-11-25", "2025-06-18"]);
+  expect(mock.seen.some(entry => entry.httpMethod === "GET")).toBe(false);
+  const list = mock.seen.find(entry => entry.method === "tools/list");
+  if (list) expect(list.headers["mcp-protocol-version"]).toBe("2025-06-18");
+});
+
+test("a 200 JSON-RPC error reply to initialize also retries with the next version", async () => {
+  const mock = serve((_req, msg) => {
+    if (modernMiss(msg)) return new Response(null, { status: 404 });
+    if (msg.method === "initialize") return msg.params.protocolVersion === "2025-11-25" ? rpcError(msg, -32602) : legacyInit(msg, "2025-06-18");
+    return new Response(null, { status: 202 });
+  });
+  expect((await client(mock.url).session("a")).protocolVersion).toBe("2025-06-18");
+  expect(versionOf(mock.seen)).toEqual(["2025-11-25", "2025-06-18"]);
+});
+
+test("a plain 400 with no JSON-RPC body goes straight to HTTP+SSE without retrying other versions", async () => {
+  const mock = serve((req, msg) => {
+    if (req.method === "GET") return new Response("nope", { status: 405 });
+    if (modernMiss(msg)) return new Response(null, { status: 404 });
+    return new Response(null, { status: 400 });
+  });
+  const error = await client(mock.url).session("a").catch(e => e);
+  expect(error).toBeInstanceOf(UpstreamError);
+  expect(versionOf(mock.seen)).toEqual(["2025-11-25"]);
+  expect(mock.seen.some(entry => entry.httpMethod === "GET")).toBe(true);
+});
+
+test("every version refused with a JSON-RPC 400 falls back to HTTP+SSE, each attempt in the trail", async () => {
+  const lines: string[] = [];
+  const mock = serve((req, msg) => {
+    if (req.method === "GET") return new Response("nope", { status: 405 });
+    if (modernMiss(msg)) return new Response(null, { status: 404 });
+    return rpcError(msg, -32602, 400);
+  });
+  const r = registry(LOOPBACK, {}, line => lines.push(line));
+  const view = await r.connectors.add({ name: "Old", url: mock.url });
+  const checked = await r.connectors.check(view.id);
+  expect(checked.state).toBe("unavailable");
+  expect(versionOf(mock.seen)).toEqual(["2025-11-25", "2025-06-18", "2025-03-26"]);
+  expect(mock.seen.some(entry => entry.httpMethod === "GET")).toBe(true);
+  const detail = checked.check_detail!;
+  expect(detail).toContain("HTTP+SSE GET: HTTP 405");
+  expect(lines[0]).toContain("initialize (2025-11-25): HTTP 400");
+  expect(lines[0]).toContain("initialize (2025-06-18): HTTP 400");
+  r.connectors.shutdown();
+});
+
 /* ---------- 2024-11-05 HTTP+SSE ---------- */
 
 function sseServer(options: { endpoint?: (port: number) => string } = {}) {
