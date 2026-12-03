@@ -123,7 +123,7 @@ export async function handleConnectorsRoute(request: Request, deps: ConnectorsRo
     }
     return privateJson({ error: "Not found" }, 404);
   } catch (error) {
-    if (error instanceof ConnectorError) return privateJson({ error: error.message }, STATUS[error.code]);
+    if (error instanceof ConnectorError) return privateJson({ error: error.message, ...(error.reason ? { code: error.reason } : {}) }, STATUS[error.code]);
     console.error("Connector settings request failed.");
     return privateJson({ error: "Connector request failed." }, 500);
   }

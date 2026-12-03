@@ -262,7 +262,10 @@ export class ConnectorOAuth {
     // confidential client pinned to that issuer: a code another server's flow captures is useless
     // without that client's secret, which only ever goes to its own issuer (Slack works this way).
     if (!server.issParameter && !target.client?.secret) {
-      return fail("This authorization server does not identify itself in sign-in responses (RFC 9207). Sign in with a registered client instead: add its client ID and secret under Registered client. Or use a bearer token for this server.");
+      const host = new URL(target.url).host;
+      throw new ConnectorError("invalid_request",
+        `${host} can't be signed in to automatically: its sign-in replies don't say who sent them, so Coding Sessions can't safely accept them. Add a registered client below (a client ID and secret from ${host}'s developer settings), or use a bearer token.`,
+        "registered_client_required");
     }
     const client = await this.client(server, target.client, signal);
     if (client.registration === "preregistered") this.deps.connectors.pinOAuthClientIssuer(connectorId, epoch, client.id, server.issuer);

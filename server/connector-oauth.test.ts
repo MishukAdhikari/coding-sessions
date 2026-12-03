@@ -402,12 +402,13 @@ test("RFC 9207: without advertised iss support only a registered confidential cl
   const legacy = provider({ noIssParam: true });
   const a = fixture(legacy);
   const aid = await oauthConnector(a, legacy);
-  await expect(a.oauth.start(aid, SESSION)).rejects.toThrow(/RFC 9207.*Registered client/);
+  await expect(a.oauth.start(aid, SESSION)).rejects.toMatchObject({ reason: "registered_client_required", message: expect.stringMatching(/can't be signed in to automatically.*registered client.*bearer token/) });
+  await expect(a.oauth.start(aid, SESSION)).rejects.not.toThrow(/RFC/);
   expect(a.database.query("SELECT COUNT(*) AS n FROM connector_oauth_pending").get()).toEqual({ n: 0 });
   expect(legacy.hits.some(hit => hit.path.endsWith("/register"))).toBe(false);
   // A public preregistered client (no secret) is not enough.
   a.connectors.setOAuthClient(aid, { client_id: "public-client" });
-  await expect(a.oauth.start(aid, SESSION)).rejects.toThrow(/RFC 9207/);
+  await expect(a.oauth.start(aid, SESSION)).rejects.toMatchObject({ reason: "registered_client_required" });
   // With a confidential client the sign-in works and a response without iss is accepted...
   a.connectors.setOAuthClient(aid, { client_id: "prereg-client", client_secret: "prereg-secret-0001" });
   const first = legacy.approve((await a.oauth.start(aid, SESSION)).authorizationUrl);
