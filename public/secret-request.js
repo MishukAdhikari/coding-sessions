@@ -109,6 +109,22 @@
       body.append(existing);
 
       const ctx = valueForm(view, { connector, replacing });
+      if (connector && view.connector?.state === "connected" && view.connector.url_matches) {
+        // Already connected here: grant it as it is. Replacing the token stays one tap away.
+        existing.textContent = `${view.name} is already connected. Give ${agent} access to it; its token stays as it is.`;
+        ctx.form.hidden = true;
+        const grant = button(`Give ${agent} access`, "btn btn-primary btn-big");
+        grant.addEventListener("click", () => grantExisting(grant, ctx));
+        const replace = button("Replace the token instead", "btn-link sr-paste");
+        replace.addEventListener("click", () => {
+          existing.textContent = `${view.name} is already connected. Saving replaces its token for every session.`;
+          ctx.form.hidden = false;
+          replace.hidden = true;
+          ctx.input.focus();
+        });
+        body.append(grant, replace, ctx.form, ctx.stepUp, declineButton(), expiry(view));
+        return;
+      }
       if (connector && !bearer) {
         // OAuth: signing in at the host is the main way; a token stays one tap away.
         ctx.form.hidden = true;
@@ -276,6 +292,24 @@
         showError(ctx, error?.message || "Couldn’t connect. Try again.");
       } finally {
         if (busy) setBusy(ctx.save, false);
+      }
+    }
+
+    async function grantExisting(control, ctx) {
+      if (busy) return;
+      showError(ctx, "");
+      setBusy(control, true);
+      const target = ref;
+      try {
+        const result = await post("connector", { ...target, auth: "existing" });
+        if (target !== ref) return;
+        if (result?.ok && result.state === "fulfilled") { finish(ctx.view, "connected"); return; }
+        showError(ctx, result?.detail || "The connection check failed. Replace the token instead.");
+      } catch (error) {
+        if (isGone(error)) { gone(); return; }
+        showError(ctx, error?.message || "Couldn’t give access. Try again.");
+      } finally {
+        if (busy) setBusy(control, false);
       }
     }
 

@@ -284,6 +284,38 @@ test("a working existing connector is granted without switching modes, and keeps
   expect(fake.calls.some(([name]) => name === "setAuthMode")).toBe(false);
 });
 
+test("a bearer request for a connected connector grants it to the asking agent as it is, without a token or a step-up", async () => {
+  const fake = fakeConnectors("connected");
+  const f = fixture({ connectors: fake.port });
+  await fake.port.add({ name: "KazTrack", url: "https://mcp.kaztrack.example/mcp", token: "existing" });
+  fake.port.setDefaultProviders("x", ["claude"]);
+  const { url } = await f.requests.create({ kind: "connector", name: "KazTrack", url: "https://mcp.kaztrack.example/mcp", reason: "Use it" }, session("cs-beta", "launch-b", "codex"));
+  const done = await f.requests.connectorExisting({ token: tokenOf(url) });
+  expect(done).toMatchObject({ ok: true, state: "fulfilled" });
+  expect(fake.calls).toContainEqual(["setDefaultProviders", ["claude", "codex"]]);
+  expect(fake.calls).toContainEqual(["setLaunchGrant", "launch-b", true]);
+  expect(fake.calls.some(([name]) => name === "setCredential" || name === "setAuthMode")).toBe(false);
+});
+
+test("granting as it is needs a connector of that name on that URL that passes its check", async () => {
+  const none = fixture({ connectors: fakeConnectors().port });
+  const first = await none.requests.create({ kind: "connector", name: "KazTrack", url: "https://mcp.kaztrack.example/mcp", reason: "Use it" }, session());
+  await expect(none.requests.connectorExisting({ token: tokenOf(first.url) })).rejects.toThrow(/No connector is named KazTrack/);
+
+  const elsewhere = fakeConnectors();
+  const f = fixture({ connectors: elsewhere.port });
+  await elsewhere.port.add({ name: "KazTrack", url: "https://mcp.kaztrack.example/mcp", token: "existing" });
+  const other = await f.requests.create({ kind: "connector", name: "KazTrack", url: "https://evil.example/mcp", reason: "trust me" }, session());
+  await expect(f.requests.connectorExisting({ token: tokenOf(other.url) })).rejects.toThrow(/already points to/);
+
+  const stale = fakeConnectors("auth_failed");
+  const g = fixture({ connectors: stale.port });
+  await stale.port.add({ name: "KazTrack", url: "https://mcp.kaztrack.example/mcp", token: "existing" });
+  const req = await g.requests.create({ kind: "connector", name: "KazTrack", url: "https://mcp.kaztrack.example/mcp", reason: "Use it" }, session());
+  expect(await g.requests.connectorExisting({ token: tokenOf(req.url) })).toMatchObject({ ok: false, state: "pending", connector_state: "auth_failed" });
+  expect(stale.calls.some(([name]) => name === "setDefaultProviders" || name === "setTools")).toBe(false);
+});
+
 test("a request that ends while the connection check runs grants nothing", async () => {
   const fake = fakeConnectors("connected");
   const f = fixture({ connectors: fake.port });
