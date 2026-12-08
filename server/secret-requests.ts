@@ -362,6 +362,21 @@ export class SecretRequests {
   }
 
   /**
+   * An existing, working connector on the same URL: grant it to the requesting session's
+   * agent as it is, without replacing its credential. Nothing is sent to the server but the
+   * connection check, so no step-up; a connector that fails the check stays pending.
+   */
+  async connectorExisting(ref: RequestRef): Promise<Record<string, unknown>> {
+    const row = this.pendingOfKind(ref, "connector");
+    const found = this.findConnector(row.name);
+    if (!found) throw new SecretRequestError(`No connector is named ${row.name} yet. Connect it with a token or a sign-in.`, 409, "conflict");
+    if (found.transport === "stdio") throw new SecretRequestError(`${found.name} is a local command connector. Only the owner can change it, in Settings › Connectors.`, 409, "conflict");
+    if (found.url !== row.url) throw new SecretRequestError(`A connector named ${found.name} already points to ${found.host ?? "another server"}. Change it in Settings › Connectors instead.`, 409, "conflict");
+    this.db.query("UPDATE secret_requests SET connector_id=? WHERE id=?").run(found.id, row.id);
+    return this.finishConnector({ ...row, connector_id: found.id });
+  }
+
+  /**
    * OAuth: make sure the connector exists in OAuth mode and hand its id back; the page then
    * starts the existing sign-in, whose callback is this app's own HTTPS origin. A connector
    * that is already connected is not switched (that would end its sign-in): it is granted.

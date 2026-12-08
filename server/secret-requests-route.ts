@@ -54,7 +54,8 @@ export async function handleSecretRequestsRoute(request: Request, deps: SecretRe
       case "connector":
         if (input.auth === "oauth") return json(await requests.connectorOAuth(ref, { stepUp }));
         if (input.auth === "bearer") return json(await requests.connectorBearer(ref, input.value, { stepUp }));
-        return json({ error: 'auth must be "bearer" or "oauth".' }, 400);
+        if (input.auth === "existing") return json(await requests.connectorExisting(ref));
+        return json({ error: 'auth must be "bearer", "oauth" or "existing".' }, 400);
     }
     return json({ error: "Not found." }, 404);
   } catch (error) {

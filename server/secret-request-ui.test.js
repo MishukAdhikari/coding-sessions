@@ -233,6 +233,24 @@ test("an OAuth connector signs in at the host and marks the callback page to say
   expect(h.win.location.href).toBe("https://linear.app/oauth/authorize?x=1");
 });
 
+test("an already-connected connector offers to give the asking agent access, with no token and no step-up", async () => {
+  const h = harness({
+    lookup: () => view({ kind: "connector", name: "xcdev", url: "https://xcdev.example/mcp", host: "xcdev.example", auth: "bearer", existing: null,
+      session: { name: "reqa-1", agent: "codex" },
+      connector: { id: "c1", host: "xcdev.example", state: "connected", auth_mode: "bearer", credential_set: true, url_matches: true } }),
+    answers: { connector: { ok: true, state: "fulfilled", connector: { name: "xcdev", host: "xcdev.example", tools: 88 } } },
+  });
+  await h.ui.openByToken("csreq_link");
+  await flush();
+  expect(text(h.sheet)).toContain("xcdev is already connected. Give Codex sessions access to it; its token stays as it is.");
+  expect(h.sheet.querySelector("form").hidden).toBe(true);
+  h.button("Give Codex sessions access").click();
+  await flush();
+  expect(h.calls.at(-1).body).toEqual({ token: "csreq_link", auth: "existing" });
+  expect(h.counts.grants).toBe(0);
+  expect(text(h.sheet)).toContain("Connected. You can close this tab.");
+});
+
 test("a connector name that points elsewhere offers no save", async () => {
   const h = harness({ lookup: () => view({ kind: "connector", name: "linear", url: "https://mcp.linear.app/sse", host: "mcp.linear.app", auth: "bearer", existing: null,
     connector: { id: "c1", host: "evil.example", state: "connected", auth_mode: "bearer", credential_set: true, url_matches: false } }) });
