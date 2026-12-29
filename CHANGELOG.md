@@ -7,6 +7,8 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-29
+
 ### Added
 - **Finished sessions.** A live session whose every PR is merged or closed, and whose agent is idle,
   is marked finished. The MCP connector says so: `list_sessions` and `read_session` add
