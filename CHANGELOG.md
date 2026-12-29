@@ -7,6 +7,20 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+### Added
+- **Finished sessions.** A live session whose every PR is merged or closed, and whose agent is idle,
+  is marked finished. The MCP connector says so: `list_sessions` and `read_session` add
+  `finished: true` and suggest ending it, and the new `end_finished_sessions` tool previews the set,
+  then ends it with `confirm: true`. In the app, Settings has **End finished sessions…**.
+- **Daily auto-cleanup.** Settings → **Auto-end finished sessions** (Off, or after 1, 3, 7, 14 or
+  30 days), also read and set with the `auto_cleanup` MCP tool. Once a day the server ends sessions
+  that have stayed finished that long. Ended sessions go to history and can be resumed; workspace
+  folders stay. Off by default.
+
+### Fixed
+- Granting an already-connected connector to the agent that asks for it no longer replaces its
+  token.
+
 ## [0.28.0] - 2026-12-03
 
 ### Added

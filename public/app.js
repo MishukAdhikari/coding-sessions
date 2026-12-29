@@ -2040,6 +2040,48 @@
     openSheet("sheet-confirm");
   });
 
+  $("btn-end-finished").addEventListener("click", () => {
+    confirmSessionId = null;
+    const finished = sessions.filter((s) => s.finished === true);
+    if (!finished.length) { closeSheet(); showToast("No finished sessions"); return; }
+    $("btn-open-claude").hidden = true;
+    $("btn-copy-cmd").hidden = true;
+    $("btn-copy-managed").hidden = true;
+    $("copy-cmd-hint").hidden = true;
+    $("btn-resume").hidden = true;
+    hideSessionActions();
+    $("ws-row").hidden = true;
+    $("chat-row").hidden = true;
+    const n = finished.length;
+    $("confirm-title").textContent = `End ${n} finished session${n === 1 ? "" : "s"}?`;
+    $("confirm-body").textContent = `${finished.map((s) => s.name).join(", ")}. Every PR they opened is merged or closed. They move to ended history and can be resumed; workspace folders stay.`;
+    $("btn-confirm").textContent = "End finished";
+    const ids = finished.map((s) => s.id);
+    confirmAction = async () => {
+      const { ended, failed } = await api("/api/sessions/end-finished", { method: "POST", body: JSON.stringify({ ids }) });
+      showToast(`Ended ${ended.length} session${ended.length === 1 ? "" : "s"}${failed.length ? `, ${failed.length} failed` : ""}`);
+    };
+    openSheet("sheet-confirm");
+  });
+
+  const autoCleanupSelect = $("auto-cleanup-days");
+  const showAutoCleanup = (days) => {
+    const value = String(Number(days) || 0);
+    if (![...autoCleanupSelect.options].some((o) => o.value === value)) {
+      autoCleanupSelect.add(new Option(`After ${value} days`, value));
+    }
+    autoCleanupSelect.value = value;
+  };
+  const loadAutoCleanup = () => api("/api/auto-cleanup").then((r) => showAutoCleanup(r.days)).catch(() => {});
+  autoCleanupSelect.addEventListener("change", async () => {
+    try {
+      const r = await api("/api/auto-cleanup", { method: "PUT", body: JSON.stringify({ days: Number(autoCleanupSelect.value) }) });
+      showAutoCleanup(r.days);
+      showToast(r.days ? `Finished sessions end after ${r.days} day${r.days === 1 ? "" : "s"}` : "Auto-end is off");
+    } catch (e) { showToast(e.message || "Couldn't save"); loadAutoCleanup(); }
+  });
+  loadAutoCleanup();
+
   agentAuth = window.createAgentAuth({
     $, api, openSheet, closeSheet, copyText, showToast, codexAuthSupported,
     commandCodeAuthSupported, commandCodeHasToken,
