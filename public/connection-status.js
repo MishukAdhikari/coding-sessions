@@ -37,6 +37,10 @@
       const count = array(data.archived).length;
       return state("neutral", `${count} ended`, "Clears this list only. Conversations and workspace folders stay.");
     },
+    finished: data => {
+      const count = array(data.sessions).filter(session => session.finished === true).length;
+      return state("neutral", `${count} finished`, "Every PR merged or closed and the agent idle. Ending archives them; they can be resumed.");
+    },
     sessions: data => {
       const count = array(data.sessions).filter(session => session.status === "running" || session.status === "starting").length;
       return state("neutral", `${count} live`, "Closes listed sessions. Saved conversations remain available.");
@@ -132,7 +136,7 @@
     document.getElementById(`connection-${key}-detail`).textContent = value.detail;
   }
   const endpoints = {
-    updates: "/api/cli-updates", "app-updates": "/api/app-updates", "server-settings": "/api/server-settings", history: "/api/sessions", sessions: "/api/sessions",
+    updates: "/api/cli-updates", "app-updates": "/api/app-updates", "server-settings": "/api/server-settings", history: "/api/sessions", finished: "/api/sessions", sessions: "/api/sessions",
     agents: "/api/agent-accounts", secrets: "/api/secrets", commands: "/api/commands", projects: "/api/projects",
     connect: "/api/mcp-connections", cli: "/api/cli-tokens", connectors: "/api/connectors", github: "/api/github-auth/status",
     browser: "/api/browser-auth/status", passkey: "/api/passkeys",

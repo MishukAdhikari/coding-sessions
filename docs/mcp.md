@@ -51,6 +51,10 @@ Scripts and agents on the server itself can call the same tools without a token 
 | `launch_session` | Launch in a Project or a fresh Workspace; with `prompt`, sends it once the agent is ready. If the agent is still starting when the call returns, `prompt_queued` is true and the server sends the prompt as soon as the agent is up. `mode`: `terminal` (default) or `acp` for [Chat (ACP) mode](agents.md#chat-acp-mode), project launches only. |
 | `resume_session` | Reopen an archived conversation. |
 | `end_session` | End a Session (archives it); `delete_workspace` also removes its folder. |
+| `end_finished_sessions` | End every finished Session (each PR it opened merged or closed, its agent idle). Without `confirm: true` it only previews; `session_ids` narrows it. Folders are kept. |
+| `auto_cleanup` | Read or set the daily auto-cleanup: `days` (0 is off, up to 365) a Session stays finished before the server ends it. |
+
+`list_sessions` and `read_session` mark a finished Session with `finished: true` and a `next` that suggests ending it.
 | `list_secrets` | Names of stored secrets, their source and when they changed. Never values. |
 | `secret_status` | One secret: set or not, source, the latest request for it; with `session_id`, whether that session's environment has the current value and its secrets file. |
 | `request_secret` | A one-time link (15 minutes) where the member pastes a secret into Coding Sessions. `session_id` (optional) says which session it is for. |

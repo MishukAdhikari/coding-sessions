@@ -753,3 +753,52 @@ test("2026: an unknown method is 404 -32601; a notification is 202; a batch hold
   expect(replies[0]).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
   expect(replies[1].result.resultType).toBeUndefined();
 });
+
+test("finished sessions: list_sessions marks them and suggests ending, end_finished_sessions previews then ends only finished ones", async () => {
+  const ended: string[] = [];
+  const done = session({ id: "m:cs-done", name: "done" });
+  const open = session({ id: "m:cs-open", name: "open" });
+  const busy = session({ id: "m:cs-busy", name: "busy", busy: true, waiting: false });
+  const prs: Record<string, Array<{ url: string; state: string }>> = {
+    "m:cs-done": [{ url: "https://github.com/o/r/pull/1", state: "merged" }, { url: "https://github.com/x/y/pull/1", state: "unknown" }],
+    "m:cs-open": [{ url: "https://github.com/o/r/pull/2", state: "merged" }, { url: "https://github.com/o/r/pull/3", state: "open" }],
+    "m:cs-busy": [{ url: "https://github.com/o/r/pull/4", state: "closed" }],
+  };
+  const { deps } = harness({
+    listSessions: async () => [done, open, busy],
+    sessionExtras: (list) => new Map(list.map((s) => [s.id, { prs: prs[s.id] ?? [], requests: [] }])),
+    end: async (id) => { ended.push(id); return { ok: true }; },
+  });
+
+  const list = (await call(deps, "list_sessions")).structuredContent;
+  expect(list.sessions.filter((s: any) => s.finished).map((s: any) => s.id)).toEqual(["m:cs-done"]);
+  expect(list.finished_count).toBe(1);
+  expect(list.next).toContain("end_finished_sessions");
+
+  const read = (await call(deps, "read_session", { session_id: "m:cs-done" })).structuredContent;
+  expect(read.finished).toBe(true);
+  expect(read.next).toContain("end_session");
+
+  const preview = (await call(deps, "end_finished_sessions")).structuredContent;
+  expect(preview.preview).toBe(true);
+  expect(preview.would_end.map((r: any) => r.session_id)).toEqual(["m:cs-done"]);
+  expect(ended).toEqual([]);
+
+  const narrowed = (await call(deps, "end_finished_sessions", { confirm: true, session_ids: ["m:cs-done", "m:cs-open"] })).structuredContent;
+  expect(narrowed.ended).toEqual(["m:cs-done"]);
+  expect(narrowed.skipped_not_finished).toEqual(["m:cs-open"]);
+  expect(ended).toEqual(["m:cs-done"]);
+});
+
+test("auto_cleanup reads and sets the daily cleanup days", async () => {
+  let days = 0;
+  const { deps } = harness({ cleanup: {
+    days: () => days,
+    setDays: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 365 ? (days = v, { ok: true, days: v }) : { ok: false, error: "bad days" }),
+    lastRun: () => null,
+  } });
+  expect((await call(deps, "auto_cleanup")).structuredContent).toMatchObject({ enabled: false, days: 0 });
+  expect((await call(deps, "auto_cleanup", { days: 7 })).structuredContent).toMatchObject({ enabled: true, days: 7 });
+  expect((await call(deps, "auto_cleanup", { days: 999 })).isError).toBe(true);
+  expect(days).toBe(7);
+});

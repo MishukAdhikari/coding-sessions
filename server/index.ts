@@ -45,6 +45,7 @@ import { readEventWindow } from "./acp/event-log";
 import { checkPrivateDir } from "./acp/paths";
 import { findAcpSession } from "./acp/route";
 import { sessionActivity } from "./session-activity";
+import { autoCleanupDays, autoCleanupTick, isFinished, lastAutoCleanup, setAutoCleanupDays, type Candidate } from "./finished-sessions";
 import { claudeStartupPrompt } from "./claude-startup";
 import { claudeOnboardingDone, completeClaudeOnboarding, playwrightChromium, runDoctor } from "./server-setup";
 import { agentBin } from "./agent-bin";
@@ -243,6 +244,38 @@ const transcriptRoots = defaultTranscriptRoots();
 const prLinks = createPrLinkTracker();
 const usageReader = createUsageReader();
 const prStatus = createPrStatusCache();
+
+const metaStore = { get: getMeta, set: setMeta };
+
+/** Live sessions, each marked finished when every PR is merged or closed and its agent idle. */
+async function finishedCandidates(): Promise<Array<Candidate & { prs: Array<{ url: string; state: string }> }>> {
+  return withPrLinks((await listSessions()).filter((s) => s.status !== "ended")).map((s) => ({
+    id: s.id, name: s.name,
+    finished: isFinished(sessionActivity(s), s.prs),
+    prs: s.prs.map((p) => ({ url: p.url, state: p.state })),
+  }));
+}
+
+/** End finished sessions: all of them, or those of ids that are finished. Never one that is not. */
+async function endFinished(ids?: unknown): Promise<{ ended: string[]; failed: Array<{ id: string; error: string }>; skipped: string[] }> {
+  const wanted = Array.isArray(ids) ? new Set(ids.filter((v): v is string => typeof v === "string")) : null;
+  const all = await finishedCandidates();
+  const targets = all.filter((c) => c.finished && (!wanted || wanted.has(c.id)));
+  const skipped = wanted ? [...wanted].filter((id) => !targets.some((c) => c.id === id)) : [];
+  const ended: string[] = [];
+  const failed: Array<{ id: string; error: string }> = [];
+  for (const c of targets) {
+    const r = await killSession(c.id);
+    if (r.ok) ended.push(c.id); else failed.push({ id: c.id, error: r.error ?? "Couldn't end it." });
+  }
+  return { ended, failed, skipped };
+}
+
+const cleanupDeps = {
+  days: () => autoCleanupDays(metaStore),
+  setDays: (value: unknown) => setAutoCleanupDays(metaStore, value),
+  lastRun: () => lastAutoCleanup(metaStore),
+};
 
 /**
  * Each managed Claude Code or Codex session's PR links and token usage, read from its own
@@ -502,6 +535,7 @@ const mcpDeps: McpDeps = {
     return r.ok ? { ok: true, id: managedSessionId(name) } : r;
   },
   end: (id, deleteWorkspace) => killSession(id, false, deleteWorkspace, false),
+  cleanup: cleanupDeps,
   async resume(archiveId) {
     const entry = listArchive().find((a) => a.id === archiveId);
     if (!entry) return { ok: false, error: "No archived session with that id." };
@@ -1025,7 +1059,10 @@ const server = Bun.serve<TermSocketData>({
     if (path === "/api/sessions" && method === "GET") {
       // Which sessions wait on the member for a secret or a connector (names and ids only).
       const waiting = secretRequests.pendingByScreen();
-      const sessions = withPrLinks(await listSessions()).map((s) => ({ ...s, requests: s.id.startsWith("m:") ? waiting.get(s.id.slice(2)) ?? [] : [] }));
+      const sessions = withPrLinks(await listSessions()).map((s) => ({
+        ...s, requests: s.id.startsWith("m:") ? waiting.get(s.id.slice(2)) ?? [] : [],
+        finished: s.status !== "ended" && isFinished(sessionActivity(s), s.prs),
+      }));
       return json({ sessions, archived: listArchive(), host: hostStats() });
     }
 
@@ -1109,6 +1146,20 @@ const server = Bun.serve<TermSocketData>({
         ? await launchWorkspaceSession(String(body.name ?? ""), repo, options.remoteControl, options.provider)
         : await launchSession(String(body.name ?? ""), Number(body.projectId), options.remoteControl, options.provider, options.mode);
       return result.ok ? json({ ok: true }) : json({ error: result.error }, 422);
+    }
+
+    if (path === "/api/sessions/end-finished" && method === "POST") {
+      return json(await endFinished((await readJsonObject(req)).ids));
+    }
+
+    if (path === "/api/auto-cleanup" && method === "GET") {
+      const last = cleanupDeps.lastRun();
+      return json({ days: cleanupDeps.days(), lastRun: last });
+    }
+
+    if (path === "/api/auto-cleanup" && method === "PUT") {
+      const r = cleanupDeps.setDays((await readJsonObject(req)).days);
+      return r.ok ? json({ days: r.days, lastRun: cleanupDeps.lastRun() }) : json({ error: r.error }, 422);
     }
 
     if (path === "/api/sessions/kill-all" && method === "POST") {
@@ -1335,6 +1386,15 @@ if (config.resumeAfterBoot) {
 // cleared), and swept every minute so a file never outlives its session for long.
 refreshSecretsFiles();
 setInterval(refreshSecretsFiles, 60_000).unref();
+
+// Auto-cleanup (Settings, or the auto_cleanup MCP tool): hourly it notes which sessions are
+// finished, and once a day ends those finished for the set number of days. Off by default.
+const runAutoCleanup = () => autoCleanupTick({
+  store: metaStore, now: Date.now, candidates: finishedCandidates,
+  end: (id) => killSession(id), log: (line) => console.log(line),
+}).catch((error) => console.error(`auto-cleanup failed: ${(error as Error).message}`));
+setTimeout(runAutoCleanup, 5 * 60_000).unref();
+setInterval(runAutoCleanup, 60 * 60_000).unref();
 
 // Live agents survive service restarts; retain their credentials until their launch ends.
 setInterval(() => {

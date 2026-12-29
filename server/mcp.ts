@@ -11,6 +11,7 @@ import type { IoResult } from "./session-io";
 import { isCodexInputReady } from "./codex-startup";
 import { claudeStartupPrompt, type ClaudeStartupPrompt } from "./claude-startup";
 import { sessionActivity } from "./session-activity";
+import { FINISHED_HINT, isFinished, MAX_AUTO_CLEANUP_DAYS } from "./finished-sessions";
 import type { SessionProvider } from "./session-provider";
 import { SecretRequestError, type SecretRequests } from "./secret-requests";
 import type { RestartResult } from "./session-restart";
@@ -32,6 +33,7 @@ Set up a fresh server: server_status first; it lists what is missing, each with 
 When startup_waiting_for_trust is true, Codex is waiting for the operator to review folder trust before its managed startup hook can run. Report this decision to the operator; do not accept trust automatically: folder trust is answered for you only through the operator's trust_workspaces setting, and only for workspaces this app creates. The same holds for Claude Code's folder_trust startup_prompt.
 The additive activity field matches the web UI: running, waiting (needs input), finished (turn complete; session still open), ready, connected (no reliable turn signal), starting, ended, or failed.
 Sessions use the server-configured permission mode and may require trust or approval in their terminal; end_session stops one and archives it, resume_session reopens an archived conversation.
+A session marked finished: true has every PR it opened merged or closed and an idle agent: suggest ending it to the member, or end_finished_sessions (a preview first, then confirm: true) to end them all. auto_cleanup reads or sets the server's daily cleanup, which ends sessions finished for a set number of days.
 A session launched with mode "acp" (Chat mode) talks to its agent over the Agent Client Protocol: send_message sends a prompt; when it is asking, read_session lists the agent's permission request with its options, and send_message with one option's name (or id) answers it; press_keys does not apply.
 ${SECRETS_GUIDANCE}
 A secret saved after a session started is already in that session's $CS_SECRETS_FILE; restart_session (end and resume the same conversation) is only for programs that read their environment once at start.
@@ -58,6 +60,12 @@ export interface McpDeps {
   /** For a session that is not live: why it ended and whether it can be resumed; absent in older tests. */
   endInfo?(id: string): SessionEndInfo | null;
   end(id: string, deleteWorkspace: boolean): Promise<{ ok: boolean; error?: string }>;
+  /** The daily auto-cleanup setting (server/finished-sessions.ts); absent in older tests. */
+  cleanup?: {
+    days(): number;
+    setDays(value: unknown): { ok: true; days: number } | { ok: false; error: string };
+    lastRun(): number | null;
+  };
   resume(archiveId: number): Promise<{ ok: true } | { ok: false; error: string }>;
   readScreen(id: string, lines: number): Promise<IoResult<string>>;
   sendText(id: string, text: string, submit: boolean): Promise<IoResult<true>>;
@@ -160,6 +168,7 @@ function summarize(s: SessionInfo, turnState: boolean, extras?: SessionExtras) {
     claude_url: s.claudeUrl,
     error: s.errorMessage,
     ...(extras ? { prs: extras.prs, pending_requests: extras.requests } : {}),
+    ...(extras && isFinished(sessionActivity(s), extras.prs) ? { finished: true } : {}),
     ...(extras?.usage ? { usage: extras.usage } : {}),
     ...(extras?.budget ? { budget_tokens: extras.budget, ...(extras.usage ? { budget_used_percent: Math.round((extras.usage.tokens / extras.budget) * 100) } : {}) } : {}),
   };
@@ -479,6 +488,25 @@ export const TOOLS = [
       properties: { session_id: sessionId, delete_workspace: { type: "boolean", description: "Default false." } },
       required: ["session_id"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "end_finished_sessions",
+    title: "End finished sessions",
+    description: "End, in one call, the live sessions whose every PR is merged or closed and whose agent is idle (finished: true in list_sessions). Without confirm it changes nothing and lists what it would end; show that to the member, then call again with confirm: true. session_ids narrows it to some of those; a session that is not finished is skipped, never ended. Ended sessions are archived (resume_session reopens them); workspace folders are kept.",
+    inputSchema: { type: "object", properties: {
+      confirm: { type: "boolean", description: "true ends them; leave it out for a preview. Default false." },
+      session_ids: { type: "array", items: { type: "string" }, maxItems: 200, description: "Only these finished sessions. Default: every finished one." },
+    } },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "auto_cleanup",
+    title: "Daily auto-cleanup",
+    description: `Read or set the server's daily auto-cleanup: once a day it ends sessions that have stayed finished (every PR merged or closed, agent idle) for at least days days. Without days it only reads the setting. days: 0 turns it off, up to ${MAX_AUTO_CLEANUP_DAYS}. Ask the member before turning it on or changing it.`,
+    inputSchema: { type: "object", properties: {
+      days: { type: "integer", minimum: 0, maximum: MAX_AUTO_CLEANUP_DAYS, description: "Days finished before a session is ended; 0 is off." },
+    } },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
@@ -817,6 +845,11 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
       const extras = extrasFor(deps, page);
       const sessions = page.map((s) => summarize(s, turnStateFor(deps, s.provider), extras.get(s.id) ?? { prs: [], requests: [] }));
       const data: Record<string, unknown> = { ...serverIdentity(deps), sessions, total: matched.length, truncated: matched.length > page.length, host: deps.hostStats() };
+      const finished = sessions.filter((s) => s.finished).length;
+      if (finished) {
+        data.finished_count = finished;
+        data.next = `${finished} session${finished === 1 ? " is" : "s are"} finished (every PR merged or closed, agent idle): suggest ending ${finished === 1 ? "it" : "them"} to the member; end_finished_sessions previews, then ends with confirm: true.`;
+      }
       if (args.include_ended === true) {
         const ended = deps.listArchive()
           .filter((a) => (!agent || a.provider === agent) && (!q || a.name.toLowerCase().includes(q) || (a.project ?? "").toLowerCase().includes(q)));
@@ -843,11 +876,13 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
       const next = startup ? startup.how
         : state === "asking"
         ? (acp ? "send_message with one of the permission options above (its name or id)." : "press_keys for a menu, or send_message to answer.")
+        : isFinished(sessionActivity(s), extras.prs) ? FINISHED_HINT
         : state === "waiting" ? "send_message with the next instruction." : "wait_for_session";
       return ok({
         session_id: id, name: s.name, agent: s.provider, mode: acp ? "acp" : "terminal", state,
         ...(startup ? { startup_prompt: startup } : {}), screen: screen.value,
         prs: extras.prs, pending_requests: extras.requests,
+        ...(!startup && isFinished(sessionActivity(s), extras.prs) ? { finished: true } : {}),
         ...(extras.requests.length ? { note: "The session waits on the member for a secret or connector; poll secret_status / connector_status." } : {}),
         next,
       });
@@ -988,8 +1023,50 @@ export async function callTool(deps: McpDeps, name: string, args: Record<string,
       const r = await deps.end(id, args.delete_workspace === true);
       return r.ok ? ok({ session_id: id, ended: true }) : fail(r.error ?? "Couldn't end the session.");
     }
+
+    case "end_finished_sessions": return endFinishedTool(deps, args);
+
+    case "auto_cleanup": {
+      if (!deps.cleanup) return fail("Auto-cleanup is unavailable on this server.", "unavailable");
+      if (args.days !== undefined) {
+        const r = deps.cleanup.setDays(args.days);
+        if (!r.ok) return fail(r.error, "invalid_argument");
+      }
+      const days = deps.cleanup.days();
+      const last = deps.cleanup.lastRun();
+      return ok({
+        ...serverIdentity(deps), enabled: days > 0, days,
+        last_run: last ? new Date(last).toISOString() : null,
+        ...(days ? {} : { next: "auto_cleanup {days: 7} turns it on, after the member agrees." }),
+      });
+    }
   }
   return fail(`Unknown tool ${name}.`, "invalid_argument", "tools/list shows the tools.");
+}
+
+/** end_finished_sessions: a preview without confirm, then the same set ended with it. */
+async function endFinishedTool(deps: McpDeps, args: Record<string, unknown>): Promise<ToolResult> {
+  const wanted = Array.isArray(args.session_ids) ? new Set(args.session_ids.filter((v): v is string => typeof v === "string")) : null;
+  if (wanted && !wanted.size) return fail("session_ids is empty.", "invalid_argument", "Leave session_ids out for every finished session.");
+  const live = (await deps.listSessions()).filter((s) => s.status !== "ended");
+  const extras = extrasFor(deps, live);
+  const finished = live.filter((s) => isFinished(sessionActivity(s), extras.get(s.id)?.prs ?? []));
+  const targets = wanted ? finished.filter((s) => wanted.has(s.id)) : finished;
+  const skipped = wanted ? [...wanted].filter((id) => !targets.some((s) => s.id === id)) : [];
+  const row = (s: SessionInfo) => ({ session_id: s.id, name: s.name, prs: (extras.get(s.id)?.prs ?? []).map((p) => ({ url: p.url, state: p.state })) });
+  const base = { ...serverIdentity(deps), ...(skipped.length ? { skipped_not_finished: skipped } : {}) };
+  if (args.confirm !== true) {
+    return ok({ ...base, preview: true, would_end: targets.map(row), count: targets.length,
+      next: targets.length ? "Show this list to the member; on their yes call end_finished_sessions again with confirm: true (and the same session_ids, if any)." : "Nothing to end." });
+  }
+  const ended: string[] = [];
+  const failed: Array<{ session_id: string; error: string }> = [];
+  for (const s of targets) {
+    const r = await deps.end(s.id, false);
+    if (r.ok) ended.push(s.id); else failed.push({ session_id: s.id, error: r.error ?? "Couldn't end the session." });
+  }
+  return ok({ ...base, ended, ended_count: ended.length, ...(failed.length ? { failed } : {}),
+    next: "list_sessions include_ended shows them; resume_session reopens one." });
 }
 
 /**
