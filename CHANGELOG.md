@@ -7,6 +7,21 @@ release also lists how it was validated.
 
 ## [Unreleased]
 
+## [0.30.0] - 2027-01-01
+
+### Added
+- **What each Claude session bills to.** The session card shows `claude.ai` or `API key …ABCD`
+  next to its tokens, and `list_sessions` adds `billing` the same way.
+
+### Fixed
+- **A stored Anthropic API key no longer takes over signed-in Claude sessions.** Every launch,
+  restart or resume used to mark the stored `ANTHROPIC_API_KEY` as approved for Claude Code and
+  undo the operator's "off", which moved every running Claude session onto the key at once
+  (stalling them when the key had no credit, or showing "This session belongs to another account"
+  on resumed ones). Now Claude Code keeps its claude.ai sign-in, and the key stays in the session's
+  environment for its own programs such as tests. The key is approved only when Claude Code is not
+  signed in, and a key turned off stays off.
+
 ## [0.29.0] - 2026-12-29
 
 ### Added

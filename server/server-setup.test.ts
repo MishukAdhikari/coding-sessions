@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { approveClaudeApiKey, chatBrowserFinding, claudeOnboardingDone, completeClaudeOnboarding, runDoctor, type ChatBrowserState, type DoctorDeps } from "./server-setup";
+import { approveClaudeApiKey, claudeBilling, chatBrowserFinding, claudeOnboardingDone, completeClaudeOnboarding, runDoctor, type ChatBrowserState, type DoctorDeps } from "./server-setup";
 import { handleMcpPost, type McpDeps, type SetupDeps } from "./mcp";
 import { LiveFeed } from "./live";
 
@@ -27,16 +27,33 @@ test("onboarding refuses to overwrite a state file it cannot parse", () => {
   expect(readFileSync(join(h, ".claude.json"), "utf8")).toBe("{not json");
 });
 
-test("a stored API key is approved by its last 20 characters, moving it out of rejected", () => {
+const storedKey = "sk-ant-api03-" + "x".repeat(10) + "ABCDEFGHIJKLMNOPQRST";
+
+test("a stored API key is approved by its last 20 characters when Claude Code is not signed in", () => {
   const h = home();
-  const key = "sk-ant-api03-" + "x".repeat(10) + "ABCDEFGHIJKLMNOPQRST";
-  writeFileSync(join(h, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: [], rejected: ["ABCDEFGHIJKLMNOPQRST"] } }));
-  expect(approveClaudeApiKey(key, h)).toBe(true);
+  writeFileSync(join(h, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: [], rejected: [] } }));
+  expect(approveClaudeApiKey(storedKey, h)).toBe(true);
   const text = readFileSync(join(h, ".claude.json"), "utf8");
   expect(JSON.parse(text).customApiKeyResponses).toEqual({ approved: ["ABCDEFGHIJKLMNOPQRST"], rejected: [] });
   expect(text).not.toContain("sk-ant");
-  expect(approveClaudeApiKey(key, h)).toBe(false);
+  expect(approveClaudeApiKey(storedKey, h)).toBe(false);
   expect(approveClaudeApiKey("short", h)).toBe(false);
+});
+
+test("a signed-in Claude Code keeps its sign-in: the stored key is left for tests, not approved", () => {
+  const h = home();
+  const before = JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "u-1" }, customApiKeyResponses: { approved: [], rejected: [] } });
+  writeFileSync(join(h, ".claude.json"), before);
+  expect(approveClaudeApiKey(storedKey, h)).toBe(false);
+  expect(readFileSync(join(h, ".claude.json"), "utf8")).toBe(before);
+});
+
+test("a key the operator turned off stays off", () => {
+  const h = home();
+  const before = JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: [], rejected: ["ABCDEFGHIJKLMNOPQRST"] } });
+  writeFileSync(join(h, ".claude.json"), before);
+  expect(approveClaudeApiKey(storedKey, h)).toBe(false);
+  expect(readFileSync(join(h, ".claude.json"), "utf8")).toBe(before);
 });
 
 const doctorDeps =(h: string, over: Partial<DoctorDeps> = {}): DoctorDeps => ({
@@ -231,4 +248,17 @@ test("doctor stays quiet about the claude.ai browser when nobody uses it", () =>
   expect(findings.some((f) => f.check.startsWith("Claude.ai browser"))).toBe(false);
   const blocked = runDoctor(doctorDeps(home(), { chatBrowser: () => cb({ state: "blocked" }) }), false);
   expect(blocked.find((f) => f.check === "Claude.ai browser sign-in")?.status).toBe("warn");
+});
+
+test("billing shows the claude.ai sign-in, or the approved key by its last four characters", () => {
+  const h = home();
+  const write = (state: unknown) => writeFileSync(join(h, ".claude.json"), JSON.stringify(state));
+  write({ oauthAccount: { accountUuid: "u-1" }, customApiKeyResponses: { approved: [], rejected: ["ABCDEFGHIJKLMNOPQRST"] } });
+  expect(claudeBilling(true, h)).toEqual({ source: "claude.ai" });
+  write({ oauthAccount: { accountUuid: "u-1" }, customApiKeyResponses: { approved: ["ABCDEFGHIJKLMNOPQRST"], rejected: [] } });
+  expect(claudeBilling(true, h)).toEqual({ source: "api_key", key: "QRST" });
+  expect(claudeBilling(false, h)).toEqual({ source: "claude.ai" });
+  write({});
+  expect(claudeBilling(true, h)).toEqual({ source: "api_key" });
+  expect(claudeBilling(false, h)).toEqual({ source: "none" });
 });
