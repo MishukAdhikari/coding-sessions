@@ -681,15 +681,17 @@
     if (n < 999_500_000) return short(n / 1e6, "M");
     return short(n / 1e9, "B");
   };
+  const billingText = (b) => !b ? "" : b.source === "claude.ai" ? "claude.ai" : b.source === "api_key" ? (b.key ? `API key …${b.key}` : "API key") : "not signed in";
   const usageLineHtml = (s) => {
     const usage = s.usage && Number.isFinite(s.usage.tokens) ? s.usage : null;
     const budget = Number.isFinite(s.budget) && s.budget > 0 ? s.budget : null;
-    if (!usage && !budget) return "";
+    const billing = billingText(s.billing);
+    if (!usage && !budget) return billing ? `<span class="card-usage">${escapeHtml(billing)}</span>` : "";
     const detail = usage ? `${formatTokens(usage.input)} in · ${formatTokens(usage.output)} out · ${formatTokens(usage.cached)} from cache` : "";
     const text = budget
       ? `${usage ? formatTokens(usage.tokens) : "—"} of ${formatTokens(budget)} tokens${usage ? ` · ${Math.round((usage.tokens / budget) * 100)}%` : ""}`
       : `${formatTokens(usage.tokens)} tokens`;
-    return `<span class="card-usage"${detail ? ` title="${escapeHtml(detail)}"` : ""}>${escapeHtml(text)}</span>`;
+    return `<span class="card-usage"${detail ? ` title="${escapeHtml(detail)}"` : ""}>${escapeHtml(billing ? `${text} · ${billing}` : text)}</span>`;
   };
 
   const prLinksHtml = (prs) => {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { approveClaudeApiKey, chatBrowserFinding, claudeOnboardingDone, completeClaudeOnboarding, runDoctor, type ChatBrowserState, type DoctorDeps } from "./server-setup";
+import { approveClaudeApiKey, claudeBilling, chatBrowserFinding, claudeOnboardingDone, completeClaudeOnboarding, runDoctor, type ChatBrowserState, type DoctorDeps } from "./server-setup";
 import { handleMcpPost, type McpDeps, type SetupDeps } from "./mcp";
 import { LiveFeed } from "./live";
 
@@ -248,4 +248,17 @@ test("doctor stays quiet about the claude.ai browser when nobody uses it", () =>
   expect(findings.some((f) => f.check.startsWith("Claude.ai browser"))).toBe(false);
   const blocked = runDoctor(doctorDeps(home(), { chatBrowser: () => cb({ state: "blocked" }) }), false);
   expect(blocked.find((f) => f.check === "Claude.ai browser sign-in")?.status).toBe("warn");
+});
+
+test("billing shows the claude.ai sign-in, or the approved key by its last four characters", () => {
+  const h = home();
+  const write = (state: unknown) => writeFileSync(join(h, ".claude.json"), JSON.stringify(state));
+  write({ oauthAccount: { accountUuid: "u-1" }, customApiKeyResponses: { approved: [], rejected: ["ABCDEFGHIJKLMNOPQRST"] } });
+  expect(claudeBilling(true, h)).toEqual({ source: "claude.ai" });
+  write({ oauthAccount: { accountUuid: "u-1" }, customApiKeyResponses: { approved: ["ABCDEFGHIJKLMNOPQRST"], rejected: [] } });
+  expect(claudeBilling(true, h)).toEqual({ source: "api_key", key: "QRST" });
+  expect(claudeBilling(false, h)).toEqual({ source: "claude.ai" });
+  write({});
+  expect(claudeBilling(true, h)).toEqual({ source: "api_key" });
+  expect(claudeBilling(false, h)).toEqual({ source: "none" });
 });

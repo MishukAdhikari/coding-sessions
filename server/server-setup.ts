@@ -70,6 +70,24 @@ export function claudeSignedIn(state: Record<string, unknown> | null): boolean {
   return !!account && typeof account === "object" && typeof (account as { accountUuid?: unknown }).accountUuid === "string";
 }
 
+export type ClaudeBilling = { source: "claude.ai" | "api_key" | "none"; key?: string };
+
+/**
+ * What a Claude session bills to, read the way Claude Code decides it: an approved stored key
+ * wins over the claude.ai sign-in; without either nothing works. key is the stored key's last
+ * four characters, never more. keyStored: an ANTHROPIC_API_KEY is stored for the sessions.
+ */
+export function claudeBilling(keyStored: boolean, home = homedir()): ClaudeBilling {
+  const state = readJson(claudeStateFile(home));
+  const responses = (state?.customApiKeyResponses && typeof state.customApiKeyResponses === "object" ? state.customApiKeyResponses : {}) as { approved?: unknown; rejected?: unknown };
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const rejected = list(responses.rejected);
+  const approved = list(responses.approved).find((suffix) => !rejected.includes(suffix));
+  if (keyStored && approved) return { source: "api_key", key: approved.slice(-4) };
+  if (claudeSignedIn(state)) return { source: "claude.ai" };
+  return keyStored ? { source: "api_key" } : { source: "none" };
+}
+
 export function approveClaudeApiKey(key: string, home = homedir()): boolean {
   const suffix = key.trim().slice(-20);
   if (suffix.length < 20) return false;

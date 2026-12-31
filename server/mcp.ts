@@ -129,6 +129,8 @@ export interface SessionExtras {
   usage?: { tokens: number; input: number; output: number; cached: number } | null;
   /** The token budget set for the session, if any. */
   budget?: number | null;
+  /** Claude only: what the session bills to (claude.ai sign-in or the stored key by its last four characters). */
+  billing?: { source: string; key?: string } | null;
 }
 
 /* ---------- session state, as the tools describe it ---------- */
@@ -170,6 +172,7 @@ function summarize(s: SessionInfo, turnState: boolean, extras?: SessionExtras) {
     ...(extras ? { prs: extras.prs, pending_requests: extras.requests } : {}),
     ...(extras && isFinished(sessionActivity(s), extras.prs) ? { finished: true } : {}),
     ...(extras?.usage ? { usage: extras.usage } : {}),
+    ...(extras?.billing ? { billing: extras.billing.key ? `api key …${extras.billing.key}` : extras.billing.source === "api_key" ? "api key" : extras.billing.source } : {}),
     ...(extras?.budget ? { budget_tokens: extras.budget, ...(extras.usage ? { budget_used_percent: Math.round((extras.usage.tokens / extras.budget) * 100) } : {}) } : {}),
   };
 }

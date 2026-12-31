@@ -47,7 +47,7 @@ import { findAcpSession } from "./acp/route";
 import { sessionActivity } from "./session-activity";
 import { autoCleanupDays, autoCleanupTick, isFinished, lastAutoCleanup, setAutoCleanupDays, type Candidate } from "./finished-sessions";
 import { claudeStartupPrompt } from "./claude-startup";
-import { claudeOnboardingDone, completeClaudeOnboarding, playwrightChromium, runDoctor } from "./server-setup";
+import { claudeBilling, claudeOnboardingDone, completeClaudeOnboarding, playwrightChromium, runDoctor, type ClaudeBilling } from "./server-setup";
 import { agentBin } from "./agent-bin";
 import { homedir } from "node:os";
 import packageJson from "../package.json";
@@ -281,12 +281,19 @@ const cleanupDeps = {
  * Each managed Claude Code or Codex session's PR links and token usage, read from its own
  * transcript, and the budget set for it (any managed session can carry one).
  */
-function withPrLinks<T extends { id: string; kind?: string; provider?: string }>(sessions: T[]): Array<T & { prs: Array<PrLink & PrStatus>; usage: SessionUsage | null; budget: number | null }> {
+function withPrLinks<T extends { id: string; kind?: string; provider?: string }>(sessions: T[]): Array<T & { prs: Array<PrLink & PrStatus>; usage: SessionUsage | null; budget: number | null; billing: ClaudeBilling | null }> {
   const paths = new Set<string>();
   const budgeted = budgets.all();
+  let claude: ClaudeBilling | null | undefined;
+  const billingFor = (provider?: string) => {
+    if (provider !== "claude") return null;
+    if (claude === undefined) { try { claude = claudeBilling(secretStore().describe("ANTHROPIC_API_KEY").set); } catch { claude = null; } }
+    return claude;
+  };
   const out = sessions.map(session => {
     const budget = session.kind === "managed" ? budgeted.get(session.id.slice(2)) ?? null : null;
-    if (session.kind !== "managed" || (session.provider !== "claude" && session.provider !== "codex")) return { ...session, prs: [], usage: null, budget };
+    const billing = billingFor(session.provider);
+    if (session.kind !== "managed" || (session.provider !== "claude" && session.provider !== "codex")) return { ...session, prs: [], usage: null, budget, billing };
     const resolved = resolveTranscript(db, session.id, transcriptRoots);
     const path = resolved.ok ? resolved.value.path : null;
     if (path) paths.add(path);
@@ -296,6 +303,7 @@ function withPrLinks<T extends { id: string; kind?: string; provider?: string }>
       prs: prLinks.linksFor(path).map(link => ({ ...link, ...prStatus.get(link.url) })),
       usage: resolved.ok ? usageReader.read(path, resolved.value.provider) : null,
       budget,
+      billing,
     };
   });
   prLinks.keepOnly(paths);
@@ -495,6 +503,7 @@ const mcpDeps: McpDeps = {
       requests: s.id.startsWith("m:") ? waiting.get(s.id.slice(2)) ?? [] : [],
       usage: s.usage,
       budget: s.budget,
+      billing: s.billing,
     }]));
   },
   setBudget: (id, tokens) => budgets.set(id.slice(2), tokens),

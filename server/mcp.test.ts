@@ -524,6 +524,7 @@ test("list_sessions filters by agent, state and query, bounds by limit, and adds
       requests: s.id === "m:cs-c" ? [{ id: "r1", kind: "secret", name: "API_KEY" }] : [],
       usage: s.id === "m:cs-a" ? { tokens: 500_000, input: 450_000, output: 50_000, cached: 9_000_000 } : null,
       budget: s.id === "m:cs-a" ? 2_000_000 : null,
+      billing: s.id === "m:cs-a" ? { source: "api_key", key: "QRST" } : s.id === "m:cs-c" ? { source: "claude.ai" } : null,
     }])),
   });
   const list = async (args: object) => (await call(deps, "list_sessions", args)).structuredContent;
@@ -531,6 +532,9 @@ test("list_sessions filters by agent, state and query, bounds by limit, and adds
   expect(all.total).toBe(3);
   expect(all.sessions[0]).toMatchObject({ id: "m:cs-a", session_id: "m:cs-a", mode: "terminal", prs: [{ number: 7, state: "open" }], pending_requests: [] });
   expect(all.sessions[0]).toMatchObject({ usage: { tokens: 500_000, cached: 9_000_000 }, budget_tokens: 2_000_000, budget_used_percent: 25 });
+  expect(all.sessions[0].billing).toBe("api key …QRST");
+  expect(all.sessions[2].billing).toBe("claude.ai");
+  expect(all.sessions[1]).not.toHaveProperty("billing");
   expect(all.sessions[1]).not.toHaveProperty("usage");
   expect(all.sessions[1]).not.toHaveProperty("budget_tokens");
   expect(all.sessions[1].mode).toBe("acp");
