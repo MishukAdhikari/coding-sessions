@@ -733,8 +733,9 @@ export async function startCommunicatingSession(options: CommunicatingSessionOpt
     // Precedence: stored secrets < the provider's own credential < session plumbing.
     const secrets = await runtime.secretEnv?.() ?? {};
     const secretsFile = runtime.secretsFile?.(launchId, secrets) ?? {};
-    // A key the operator stored for the agents is meant to be used: without this, Claude Code
-    // whose onboarding was completed for it rejects ANTHROPIC_API_KEY and shows "Not logged in".
+    // The stored key stays in every session's environment for its programs (tests, scripts).
+    // Claude Code itself bills to it only when it is not signed in to claude.ai: then, with its
+    // onboarding completed, it would reject the key and show "Not logged in" unless approved.
     if (options.provider === "claude" && secrets.ANTHROPIC_API_KEY) {
       try { runtime.approveClaudeKey?.(secrets.ANTHROPIC_API_KEY); } catch {}
     }

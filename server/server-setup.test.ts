@@ -27,16 +27,33 @@ test("onboarding refuses to overwrite a state file it cannot parse", () => {
   expect(readFileSync(join(h, ".claude.json"), "utf8")).toBe("{not json");
 });
 
-test("a stored API key is approved by its last 20 characters, moving it out of rejected", () => {
+const storedKey = "sk-ant-api03-" + "x".repeat(10) + "ABCDEFGHIJKLMNOPQRST";
+
+test("a stored API key is approved by its last 20 characters when Claude Code is not signed in", () => {
   const h = home();
-  const key = "sk-ant-api03-" + "x".repeat(10) + "ABCDEFGHIJKLMNOPQRST";
-  writeFileSync(join(h, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: [], rejected: ["ABCDEFGHIJKLMNOPQRST"] } }));
-  expect(approveClaudeApiKey(key, h)).toBe(true);
+  writeFileSync(join(h, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: [], rejected: [] } }));
+  expect(approveClaudeApiKey(storedKey, h)).toBe(true);
   const text = readFileSync(join(h, ".claude.json"), "utf8");
   expect(JSON.parse(text).customApiKeyResponses).toEqual({ approved: ["ABCDEFGHIJKLMNOPQRST"], rejected: [] });
   expect(text).not.toContain("sk-ant");
-  expect(approveClaudeApiKey(key, h)).toBe(false);
+  expect(approveClaudeApiKey(storedKey, h)).toBe(false);
   expect(approveClaudeApiKey("short", h)).toBe(false);
+});
+
+test("a signed-in Claude Code keeps its sign-in: the stored key is left for tests, not approved", () => {
+  const h = home();
+  const before = JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "u-1" }, customApiKeyResponses: { approved: [], rejected: [] } });
+  writeFileSync(join(h, ".claude.json"), before);
+  expect(approveClaudeApiKey(storedKey, h)).toBe(false);
+  expect(readFileSync(join(h, ".claude.json"), "utf8")).toBe(before);
+});
+
+test("a key the operator turned off stays off", () => {
+  const h = home();
+  const before = JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: [], rejected: ["ABCDEFGHIJKLMNOPQRST"] } });
+  writeFileSync(join(h, ".claude.json"), before);
+  expect(approveClaudeApiKey(storedKey, h)).toBe(false);
+  expect(readFileSync(join(h, ".claude.json"), "utf8")).toBe(before);
 });
 
 const doctorDeps =(h: string, over: Partial<DoctorDeps> = {}): DoctorDeps => ({
